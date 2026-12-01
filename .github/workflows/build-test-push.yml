@@ -218,7 +218,7 @@ jobs:
   deploy:
     name: Deploy to test
     needs: merge
-    if: ${{ github.ref_name == 'main' && vars.GHA_DEPLOY_ENABLED == 'true' }}
+    if: ${{ github.ref_name == 'main' }}
     runs-on: ubuntu-latest
     steps:
       - name: Compute image tags
@@ -262,7 +262,7 @@ jobs:
   deploy-parity:
     name: Deploy to parity
     needs: deploy
-    if: ${{ github.ref_name == 'main' && vars.GHA_DEPLOY_ENABLED == 'true' && vars.PARITY_DEPLOY_ENABLED == 'true' }}
+    if: ${{ github.ref_name == 'main' && vars.PARITY_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment: parity
     concurrency:
