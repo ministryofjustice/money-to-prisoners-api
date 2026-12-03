@@ -335,7 +335,8 @@ class CreditsGroupedByCreditedList(CreditViewMixin, generics.ListAPIView):
 
 
 class NomisCreditClaim(CreditViewMixin, APIView):
-    action = 'credit'
+    action = 'claim_nomis_credit'
+    actions = {'post': 'claim_nomis_credit'}
     permission_classes = (IsAuthenticated, CashbookClientIDPermissions, CreditPermissions)
 
     @transaction.atomic
