@@ -29,7 +29,7 @@ from core.filters import (
 from core.models import TruncUtcDate
 from core.permissions import ActionsBasedPermissions
 from credit.constants import CreditResolution, CreditStatus, CreditSource, LogAction
-from credit.models import Credit, Comment, ProcessingBatch, PrivateEstateBatch
+from credit.models import Credit, Comment, NomisCreditAttempt, ProcessingBatch, PrivateEstateBatch
 from credit.permissions import CreditPermissions, PrivateEstateBatchPermissions
 from credit.serializers import (
     CommentSerializer,
@@ -334,6 +334,37 @@ class CreditsGroupedByCreditedList(CreditViewMixin, generics.ListAPIView):
         return queryset
 
 
+class NomisCreditClaim(CreditViewMixin, APIView):
+    action = 'credit'
+    permission_classes = (IsAuthenticated, CashbookClientIDPermissions, CreditPermissions)
+
+    @transaction.atomic
+    def post(self, request, credit_id):
+        credit = self.get_queryset().credit_pending().filter(
+            pk=credit_id, resolution=CreditResolution.pending,
+        ).filter(
+            models.Q(nomis_transaction_id__isnull=True) | models.Q(nomis_transaction_id=''),
+        ).exclude(prisoner_number__isnull=True).exclude(prisoner_number='').select_for_update().first()
+        if credit is None:
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+        # The claim survives a worker crash or an ambiguous NOMIS response. Only the
+        # request that creates it can POST. Later tasks may only look up the transaction.
+        attempt, created = NomisCreditAttempt.objects.get_or_create(
+            credit=credit,
+            defaults={
+                'user': request.user, 'prison': credit.prison_id,
+                'prisoner_number': credit.prisoner_number, 'amount': credit.amount,
+            },
+        )
+        if not attempt.matches_credit(credit):
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+        return Response(
+            {'prison': attempt.prison, 'prisoner_number': attempt.prisoner_number, 'amount': attempt.amount},
+            status=drf_status.HTTP_201_CREATED if created else drf_status.HTTP_200_OK,
+        )
+
+
 class CreditCredits(CreditViewMixin, APIView):
     serializer_class = CreditedOnlyCreditSerializer
     action = 'credit'
@@ -360,15 +391,21 @@ class CreditCredits(CreditViewMixin, APIView):
         with transaction.atomic():
             for credit_update in deserialized.data:
                 if credit_update['credited']:
-                    credits = Credit.objects.credit_pending().filter(
+                    credit = Credit.objects.credit_pending().filter(
                         pk=credit_update['id']
-                    ).select_for_update()
-                    if len(credits):
-                        credits.first().credit_prisoner(
-                            request.user, credit_update.get('nomis_transaction_id')
-                        )
-                    else:
+                    ).select_for_update().first()
+                    if credit is None:
                         conflict_ids.append(credit_update['id'])
+                        continue
+                    nomis_transaction_id = credit_update.get('nomis_transaction_id')
+                    attempt = getattr(credit, 'nomis_attempt', None) if nomis_transaction_id else None
+                    if attempt and (
+                        not attempt.matches_credit(credit) or not self.get_queryset().filter(pk=credit.pk).exists()
+                    ):
+                        conflict_ids.append(credit.id)
+                        continue
+                    owner = attempt.user if attempt and attempt.user_id else request.user
+                    credit.credit_prisoner(owner, nomis_transaction_id)
 
         if conflict_ids:
             return Response(

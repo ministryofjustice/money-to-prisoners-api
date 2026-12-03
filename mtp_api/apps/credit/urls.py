@@ -21,6 +21,11 @@ urlpatterns = [
         name='credit-review',
     ),
     re_path(
+        r'^credits/(?P<credit_id>[0-9]+)/actions/claim-nomis-credit/$',
+        views.NomisCreditClaim.as_view(),
+        name='credit-claim-nomis',
+    ),
+    re_path(
       r'^credits/actions/credit/$',
       views.CreditCredits.as_view(actions={'post': 'credit'}),
       name='credit-credit',

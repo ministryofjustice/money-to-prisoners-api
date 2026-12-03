@@ -496,6 +496,30 @@ class Comment(TimeStampedModel):
         )
 
 
+class NomisCreditAttempt(TimeStampedModel):
+    credit = models.OneToOneField(
+        Credit, primary_key=True, on_delete=models.CASCADE, related_name='nomis_attempt',
+        db_comment='The credit reserved for automatic posting to NOMIS.',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+        db_comment='The clerk whose Cashbook worker claimed the credit.',
+    )
+    prison = models.CharField(max_length=3, db_comment='NOMIS prison code at the time of the claim.')
+    prisoner_number = models.CharField(max_length=250, db_comment='NOMIS prisoner number at the time of the claim.')
+    amount = models.BigIntegerField(db_comment='Amount in pence at the time of the claim.')
+
+    class Meta:
+        db_table_comment = 'Records the destination and amount of the one automatic NOMIS POST allowed per credit.'
+
+    def matches_credit(self, credit):
+        return (
+            self.prison == credit.prison_id and
+            self.prisoner_number == credit.prisoner_number and
+            self.amount == credit.amount
+        )
+
+
 class ProcessingBatch(TimeStampedModel):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
