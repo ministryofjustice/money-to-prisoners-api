@@ -1,6 +1,7 @@
 from functools import reduce
 import logging
 import re
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.db import models, transaction
@@ -29,7 +30,9 @@ from core.filters import (
 from core.models import TruncUtcDate
 from core.permissions import ActionsBasedPermissions
 from credit.constants import CreditResolution, CreditStatus, CreditSource, LogAction
-from credit.models import Credit, Comment, ProcessingBatch, PrivateEstateBatch
+from credit.models import (
+    Credit, Comment, NomisCreditAttempt, NomisCreditClaimRelease, ProcessingBatch, PrivateEstateBatch,
+)
 from credit.permissions import CreditPermissions, PrivateEstateBatchPermissions
 from credit.serializers import (
     CommentSerializer,
@@ -37,11 +40,15 @@ from credit.serializers import (
     CreditSerializer,
     CreditsGroupedByCreditedSerializer,
     IdsCreditSerializer,
+    NomisCreditClaimSerializer,
+    NomisCreditReleaseSerializer,
+    NomisCreditTokenSerializer,
     PrivateEstateBatchCreditSerializer,
     PrivateEstateBatchSerializer,
     ProcessingBatchSerializer,
     SecurityCreditCheckSerializer,
     SecurityCreditSerializer,
+    SetManualCreditsSerializer,
 )
 from mtp_auth.models import PrisonUserMapping
 from mtp_auth.permissions import (
@@ -334,6 +341,114 @@ class CreditsGroupedByCreditedList(CreditViewMixin, generics.ListAPIView):
         return queryset
 
 
+class NomisCreditClaim(CreditViewMixin, generics.GenericAPIView):
+    serializer_class = NomisCreditClaimSerializer
+    action = 'claim_nomis_credit'
+    actions = {'post': 'claim_nomis_credit'}
+    permission_classes = (IsAuthenticated, CashbookClientIDPermissions, CreditPermissions)
+
+    @transaction.atomic
+    def post(self, request, credit_id):
+        submitted = self.get_serializer(data=request.data)
+        submitted.is_valid(raise_exception=True)
+        details = submitted.validated_data
+        requested_token = details.get('claim_token')
+        credit = self.get_queryset().credit_pending().filter(
+            pk=credit_id, resolution=CreditResolution.pending, prison_id=details['prison'],
+            prisoner_number=details['prisoner_number'], amount=details['amount'],
+        ).filter(
+            models.Q(nomis_transaction_id__isnull=True) | models.Q(nomis_transaction_id=''),
+        ).select_for_update().first()
+        if credit is None:
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+        if requested_token is not None and NomisCreditClaimRelease.objects.filter(
+            credit=credit, claim_token=requested_token,
+        ).exists():
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+        # Each worker execution uses a fresh token. The same worker can retry its claim
+        # request before calling NOMIS if the response was lost.
+        attempt, created = NomisCreditAttempt.objects.get_or_create(
+            credit=credit,
+            defaults={
+                'user': request.user, 'prison': credit.prison_id,
+                'prisoner_number': credit.prisoner_number, 'amount': credit.amount,
+            },
+        )
+        if not attempt.matches_credit(credit):
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+        data = {'prison': attempt.prison, 'prisoner_number': attempt.prisoner_number, 'amount': attempt.amount}
+        if created:
+            token = requested_token or uuid4()
+            Credit.objects.filter(pk=credit.pk).update(nomis_claim_token=token)
+        elif attempt.rejected:
+            if attempt.user_id == request.user.pk:
+                data['rejected_claim_token'] = str(credit.nomis_claim_token)
+            return Response(data)
+        elif requested_token is not None and requested_token == credit.nomis_claim_token and (
+            attempt.user_id == request.user.pk
+        ):
+            token = requested_token
+        else:
+            return Response(data)
+
+        data['claim_token'] = str(token)
+        return Response(data, status=drf_status.HTTP_201_CREATED)
+
+
+class NomisCreditRejection(CreditViewMixin, generics.GenericAPIView):
+    serializer_class = NomisCreditTokenSerializer
+    action = 'record_nomis_credit_rejection'
+    actions = {'post': 'record_nomis_credit_rejection'}
+    permission_classes = (IsAuthenticated, CashbookClientIDPermissions, CreditPermissions)
+
+    @transaction.atomic
+    def post(self, request, credit_id):
+        submitted = self.get_serializer(data=request.data)
+        submitted.is_valid(raise_exception=True)
+        token = submitted.validated_data['claim_token']
+        credit = self.get_queryset().credit_pending().filter(
+            pk=credit_id, resolution=CreditResolution.pending, nomis_claim_token=token,
+        ).select_for_update().first()
+        if credit is not None:
+            attempt = getattr(credit, 'nomis_attempt', None)
+            if attempt and attempt.user_id == request.user.pk and attempt.matches_credit(credit):
+                NomisCreditAttempt.objects.filter(credit=credit, rejected=False).update(rejected=True)
+        return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+
+class NomisCreditRelease(CreditViewMixin, generics.GenericAPIView):
+    serializer_class = NomisCreditReleaseSerializer
+    action = 'release_nomis_credit_claim'
+    actions = {'post': 'release_nomis_credit_claim'}
+    permission_classes = (IsAuthenticated, CashbookClientIDPermissions, CreditPermissions)
+
+    @transaction.atomic
+    def post(self, request, credit_id):
+        submitted = self.get_serializer(data=request.data)
+        submitted.is_valid(raise_exception=True)
+        token = submitted.validated_data['claim_token']
+        credit = self.get_queryset().credit_pending().filter(
+            pk=credit_id, resolution=CreditResolution.pending,
+        ).filter(
+            models.Q(nomis_transaction_id__isnull=True) | models.Q(nomis_transaction_id=''),
+        ).select_for_update().first()
+        if credit is None:
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+        if credit.nomis_claim_token == token:
+            deleted, _ = NomisCreditAttempt.objects.filter(credit=credit, user=request.user, rejected=False).delete()
+            if not deleted:
+                return Response(status=drf_status.HTTP_204_NO_CONTENT)
+            Credit.objects.filter(pk=credit.pk).update(nomis_claim_token=None)
+        elif not submitted.validated_data['abandon']:
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+        # Both claiming and retiring a token hold the same credit row lock. If an
+        # abandoned request arrives after this update, its token stays retired.
+        NomisCreditClaimRelease.objects.get_or_create(credit=credit, claim_token=token)
+        return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+
 class CreditCredits(CreditViewMixin, APIView):
     serializer_class = CreditedOnlyCreditSerializer
     action = 'credit'
@@ -360,15 +475,28 @@ class CreditCredits(CreditViewMixin, APIView):
         with transaction.atomic():
             for credit_update in deserialized.data:
                 if credit_update['credited']:
-                    credits = Credit.objects.credit_pending().filter(
+                    credit = Credit.objects.credit_pending().filter(
                         pk=credit_update['id']
-                    ).select_for_update()
-                    if len(credits):
-                        credits.first().credit_prisoner(
-                            request.user, credit_update.get('nomis_transaction_id')
-                        )
-                    else:
+                    ).select_for_update().first()
+                    if credit is None:
                         conflict_ids.append(credit_update['id'])
+                        continue
+                    nomis_transaction_id = credit_update.get('nomis_transaction_id')
+                    if (
+                        credit.resolution == CreditResolution.pending
+                        and credit.nomis_claim_token is not None
+                        and not nomis_transaction_id
+                    ):
+                        conflict_ids.append(credit.id)
+                        continue
+                    attempt = getattr(credit, 'nomis_attempt', None) if nomis_transaction_id else None
+                    if attempt and (
+                        not attempt.matches_credit(credit) or not self.get_queryset().filter(pk=credit.pk).exists()
+                    ):
+                        conflict_ids.append(credit.id)
+                        continue
+                    owner = attempt.user if attempt and attempt.user_id else request.user
+                    credit.credit_prisoner(owner, nomis_transaction_id)
 
         if conflict_ids:
             return Response(
@@ -387,7 +515,7 @@ class CreditCredits(CreditViewMixin, APIView):
 
 
 class SetManualCredits(CreditViewMixin, APIView):
-    serializer_class = IdsCreditSerializer
+    serializer_class = SetManualCreditsSerializer
     action = 'credit'
     actions = {'post': 'credit'}
 
@@ -408,10 +536,16 @@ class SetManualCredits(CreditViewMixin, APIView):
         deserialized = self.get_serializer(data=request.data)
         deserialized.is_valid(raise_exception=True)
 
-        credit_ids = deserialized.data.get('credit_ids', [])
+        credit_ids = deserialized.validated_data['credit_ids']
+        token = deserialized.validated_data.get('claim_token')
+        queryset = self.get_queryset().filter(nomis_claim_token=token)
+        if token is not None:
+            queryset = queryset.filter(models.Exists(NomisCreditAttempt.objects.filter(
+                credit_id=models.OuterRef('pk'), user=request.user, rejected=True,
+            )))
         with transaction.atomic():
             conflict_ids = Credit.objects.set_manual(
-                self.get_queryset(),
+                queryset,
                 credit_ids,
                 request.user
             )

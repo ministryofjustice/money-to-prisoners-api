@@ -56,8 +56,9 @@ class CreditManager(models.Manager):
                 ON c.prisoner_number = pl.prisoner_number
                 AND c.prisoner_dob = pl.prisoner_dob AND pl.active IS True
                 LEFT OUTER JOIN payment_payment AS p ON p.credit_id=c.id
-                WHERE c.owner_id IS NULL AND c.resolution = %s
-                AND c.reconciled is False AND credit_credit.id = c.id
+                WHERE credit_credit.owner_id IS NULL AND credit_credit.resolution = %s
+                AND credit_credit.reconciled IS FALSE AND credit_credit.nomis_claim_token IS NULL
+                AND credit_credit.id = c.id
                 -- don't remove a match from a debit card payment
                 AND NOT (pl.prison_id IS NULL AND p.uuid IS NOT NULL)
                 """,

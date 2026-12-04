@@ -213,7 +213,8 @@ class PrisonerCreditListTestCase(SecurityViewTestCase):
         return reverse('prisoner-credits-list', args=args)
 
     def test_list_credits_for_prisoner(self):
-        prisoner = PrisonerProfile.objects.first()
+        prisoner = PrisonerProfile.objects.filter(pk__in=Credit.objects.values('prisoner_profile_id')).first()
+        self.assertIsNotNone(prisoner)
         data = self._get_list(
             self._get_authorised_user(), path_params=[prisoner.id]
         )['results']
