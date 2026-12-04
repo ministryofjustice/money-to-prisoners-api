@@ -1,6 +1,7 @@
 import random
 
 from django.db import connection
+from django.utils.dateparse import parse_datetime
 from rest_framework import status
 
 from credit.models import Credit
@@ -70,11 +71,13 @@ class CreditListOrderingTestCase(CreditListTestCase):
         if ordering.startswith('-'):
             ordering = ordering[1:]
             results = reversed(results)
-        last_item = None
-        for item in results:
-            if last_item is not None:
-                self.assertGreaterEqual(item[ordering], last_item[ordering])
-            last_item = item
+        values = (item[ordering] for item in results)
+        if ordering == 'received_at':
+            values = map(parse_datetime, values)
+        last_value = next(values)
+        for value in values:
+            self.assertGreaterEqual(value, last_value)
+            last_value = value
         return response
 
 
