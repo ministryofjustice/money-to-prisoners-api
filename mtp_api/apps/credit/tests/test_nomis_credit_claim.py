@@ -7,6 +7,7 @@ from django.core.management import call_command, CommandError
 from django.db import connections
 from django.urls import reverse
 from django.utils import timezone
+from model_bakery import baker
 from rest_framework import status
 from rest_framework.test import APIClient, APITransactionTestCase
 
@@ -16,6 +17,7 @@ from credit.models import Credit, NomisCreditAttempt
 from mtp_auth.tests.mommy_recipes import create_prison_clerk
 from mtp_auth.tests.utils import AuthTestCaseMixin
 from prison.models import Prison, PrisonerLocation
+from transaction.models import Transaction
 
 
 class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
@@ -106,6 +108,24 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.assertEqual(self.post_claim().status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(NomisCreditAttempt.objects.exists())
         self.assertEqual(self.post_claim(dict(self.details, amount=6000)).status_code, status.HTTP_201_CREATED)
+
+    def test_attaching_profiles_from_an_older_snapshot_preserves_the_claim(self):
+        Credit.objects.filter(pk=self.credit.pk).update(prisoner_name='Example Prisoner')
+        baker.make(
+            Transaction, credit=self.credit, sender_name='Example Sender',
+            sender_sort_code='123456', sender_account_number='12345678',
+        )
+        snapshot = Credit.objects.get(pk=self.credit.pk)
+        self.assertIsNone(snapshot.nomis_claim_token)
+        claim = self.post_claim()
+        self.assertEqual(claim.status_code, status.HTTP_201_CREATED)
+
+        snapshot.attach_profiles()
+
+        self.credit.refresh_from_db()
+        self.assertIsNotNone(self.credit.prisoner_profile_id)
+        self.assertIsNotNone(self.credit.sender_profile_id)
+        self.assertEqual(str(self.credit.nomis_claim_token), claim.json()['claim_token'])
 
     def test_release_requires_the_claimant_and_the_current_token(self):
         token = self.post_claim().json()['claim_token']
