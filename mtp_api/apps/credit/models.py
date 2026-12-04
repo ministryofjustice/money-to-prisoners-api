@@ -513,6 +513,7 @@ class NomisCreditAttempt(TimeStampedModel):
     prison = models.CharField(max_length=3, db_comment='NOMIS prison code at the time of the claim.')
     prisoner_number = models.CharField(max_length=250, db_comment='NOMIS prisoner number at the time of the claim.')
     amount = models.BigIntegerField(db_comment='Amount in pence at the time of the claim.')
+    rejected = models.BooleanField(default=False, db_comment='NOMIS definitively rejected the automatic POST.')
 
     class Meta:
         db_table_comment = 'Records the destination and amount of the one automatic NOMIS POST allowed per credit.'

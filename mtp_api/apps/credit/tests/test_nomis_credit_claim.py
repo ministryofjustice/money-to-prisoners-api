@@ -36,6 +36,7 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         )
         self.details = {'prison': self.prison.pk, 'prisoner_number': self.credit.prisoner_number, 'amount': 5200}
         self.claim_url = reverse('credit-claim-nomis', args=[self.credit.id])
+        self.rejection_url = reverse('credit-record-nomis-rejection', args=[self.credit.id])
         self.release_url = reverse('credit-release-nomis-claim', args=[self.credit.id])
 
     def test_two_workers_can_only_claim_the_credit_once(self):
@@ -128,6 +129,12 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         token = self.post_claim().json()['claim_token']
         url = reverse('setmanual-credit')
         payload = {'credit_ids': [self.credit.id]}
+        response = self.client.post(
+            url, data={**payload, 'claim_token': token}, format='json', HTTP_AUTHORIZATION=self.authorizations[0],
+        )
+        self.assertEqual(response.json()['errors'][0]['ids'], [self.credit.id])
+
+        self.record_rejection(token)
         rejected_requests = [(0, {}), (0, {'claim_token': str(uuid4())}), (1, {'claim_token': token})]
         for clerk, details in rejected_requests:
             with self.subTest(clerk=clerk, details=details):
@@ -146,6 +153,24 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.credit.refresh_from_db()
         self.assertEqual(self.credit.resolution, CreditResolution.manual)
         self.assertEqual(self.credit.owner, self.clerks[0])
+
+    def test_rejected_claim_gives_the_claimant_lookup_only_access_even_with_the_original_token(self):
+        token = self.post_claim().json()['claim_token']
+        self.record_rejection(token, clerk=1)
+        self.record_rejection(str(uuid4()))
+        self.assertFalse(NomisCreditAttempt.objects.get(credit=self.credit).rejected)
+
+        self.record_rejection(token)
+        self.record_rejection(token)
+        self.release_claim(token, abandon=True)
+        for requested_token in (token, str(uuid4())):
+            response = self.post_claim(token=requested_token)
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(response.json(), {**self.details, 'rejected_claim_token': token})
+
+        other_clerk = self.post_claim(token=str(uuid4()), clerk=1)
+        self.assertEqual(other_clerk.status_code, status.HTTP_200_OK)
+        self.assertEqual(other_clerk.json(), self.details)
 
     def test_credit_outside_the_clerks_prison_is_unavailable(self):
         other_prison = Prison.objects.exclude(pk=self.prison.pk).first()
@@ -319,5 +344,12 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
             data['abandon'] = True
         response = self.client.post(
             self.release_url, data=data, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def record_rejection(self, token, clerk=0):
+        response = self.client.post(
+            self.rejection_url, data={'claim_token': token}, format='json',
+            HTTP_AUTHORIZATION=self.authorizations[clerk],
         )
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
