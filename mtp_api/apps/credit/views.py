@@ -402,15 +402,23 @@ class NomisCreditRelease(CreditViewMixin, generics.GenericAPIView):
         submitted.is_valid(raise_exception=True)
         token = submitted.validated_data['claim_token']
         credit = self.get_queryset().credit_pending().filter(
-            pk=credit_id, resolution=CreditResolution.pending, nomis_claim_token=token,
+            pk=credit_id, resolution=CreditResolution.pending,
         ).filter(
             models.Q(nomis_transaction_id__isnull=True) | models.Q(nomis_transaction_id=''),
         ).select_for_update().first()
-        if credit is not None:
+        if credit is None:
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+        if credit.nomis_claim_token == token:
             deleted, _ = NomisCreditAttempt.objects.filter(credit=credit, user=request.user).delete()
-            if deleted:
-                NomisCreditClaimRelease.objects.get_or_create(credit=credit, claim_token=token)
-                Credit.objects.filter(pk=credit.pk).update(nomis_claim_token=None)
+            if not deleted:
+                return Response(status=drf_status.HTTP_204_NO_CONTENT)
+            Credit.objects.filter(pk=credit.pk).update(nomis_claim_token=None)
+        elif not submitted.validated_data['abandon']:
+            return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+        # Both claiming and retiring a token hold the same credit row lock. If an
+        # abandoned request arrives after this update, its token stays retired.
+        NomisCreditClaimRelease.objects.get_or_create(credit=credit, claim_token=token)
         return Response(status=drf_status.HTTP_204_NO_CONTENT)
 
 

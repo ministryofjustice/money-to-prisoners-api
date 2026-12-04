@@ -39,6 +39,9 @@ class NomisCreditClaimSerializer(serializers.Serializer):
 
 class NomisCreditReleaseSerializer(serializers.Serializer):
     claim_token = serializers.UUIDField()
+    abandon = serializers.BooleanField(
+        default=False, help_text='Retire the token even if its claim request has not arrived.',
+    )
 
 
 class CommentSerializer(serializers.ModelSerializer):

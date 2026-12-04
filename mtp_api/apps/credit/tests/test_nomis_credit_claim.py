@@ -174,6 +174,27 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         new_token = str(uuid4())
         self.assertEqual(self.post_claim(token=new_token).status_code, status.HTTP_201_CREATED)
 
+    def test_abandoning_a_request_retires_its_token_before_the_claim_arrives(self):
+        token = str(uuid4())
+        self.release_claim(token, abandon=True)
+
+        self.assertEqual(self.post_claim(token=token).status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
+        self.assertEqual(self.post_claim(token=str(uuid4())).status_code, status.HTTP_201_CREATED)
+
+    def test_abandoning_another_token_preserves_an_existing_claim(self):
+        token = str(uuid4())
+        self.assertEqual(self.post_claim(token=token).status_code, status.HTTP_201_CREATED)
+        unrelated_token = str(uuid4())
+
+        self.release_claim(unrelated_token, clerk=1, abandon=True)
+        self.release_claim(token, clerk=1, abandon=True)
+
+        self.assertEqual(self.post_claim(token=token).status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.post_claim(token=unrelated_token, clerk=1).status_code, status.HTTP_204_NO_CONTENT)
+        self.credit.refresh_from_db()
+        self.assertEqual(str(self.credit.nomis_claim_token), token)
+
     def test_prison_rematch_updates_only_unclaimed_credits(self):
         other_prison = Prison.objects.exclude(pk=self.prison.pk).first()
         prisoner_dob = date(1986, 4, 7)
@@ -247,8 +268,11 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
             self.claim_url, data=payload, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
         )
 
-    def release_claim(self, token, clerk=0):
+    def release_claim(self, token, clerk=0, *, abandon=False):
+        data = {'claim_token': token}
+        if abandon:
+            data['abandon'] = True
         response = self.client.post(
-            self.release_url, data={'claim_token': token}, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
+            self.release_url, data=data, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
         )
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
