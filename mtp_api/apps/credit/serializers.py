@@ -28,6 +28,10 @@ class IdsCreditSerializer(serializers.Serializer):
     credit_ids = serializers.ListField(child=serializers.IntegerField())
 
 
+class SetManualCreditsSerializer(IdsCreditSerializer):
+    claim_token = serializers.UUIDField(required=False, help_text='Current claim token for an automatic NOMIS attempt.')
+
+
 class NomisCreditClaimSerializer(serializers.Serializer):
     prison = serializers.CharField(max_length=3)
     prisoner_number = serializers.CharField(max_length=250)

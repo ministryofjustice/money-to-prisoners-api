@@ -102,6 +102,51 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.assertEqual(self.post_claim().status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(NomisCreditAttempt.objects.exists())
 
+    def test_pending_claim_cannot_be_completed_without_a_nomis_transaction_id(self):
+        self.assertEqual(self.post_claim().status_code, status.HTTP_201_CREATED)
+        response = self.client.post(
+            reverse('credit-credit'), data=[{'id': self.credit.id, 'credited': True}],
+            format='json', HTTP_AUTHORIZATION=self.authorizations[0],
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()['errors'][0]['ids'], [self.credit.id])
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.pending)
+
+    def test_unclaimed_credit_can_still_be_completed_without_a_nomis_transaction_id(self):
+        response = self.client.post(
+            reverse('credit-credit'), data=[{'id': self.credit.id, 'credited': True}],
+            format='json', HTTP_AUTHORIZATION=self.authorizations[0],
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.credited)
+
+    def test_only_the_current_claimant_can_move_a_claimed_credit_to_manual(self):
+        token = self.post_claim().json()['claim_token']
+        url = reverse('setmanual-credit')
+        payload = {'credit_ids': [self.credit.id]}
+        rejected_requests = [(0, {}), (0, {'claim_token': str(uuid4())}), (1, {'claim_token': token})]
+        for clerk, details in rejected_requests:
+            with self.subTest(clerk=clerk, details=details):
+                response = self.client.post(
+                    url, data={**payload, **details}, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
+                )
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.json()['errors'][0]['ids'], [self.credit.id])
+
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.pending)
+        response = self.client.post(
+            url, data={**payload, 'claim_token': token}, format='json', HTTP_AUTHORIZATION=self.authorizations[0],
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.manual)
+        self.assertEqual(self.credit.owner, self.clerks[0])
+
     def test_credit_outside_the_clerks_prison_is_unavailable(self):
         other_prison = Prison.objects.exclude(pk=self.prison.pk).first()
         Credit.objects.filter(pk=self.credit.pk).update(prison=other_prison)

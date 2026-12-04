@@ -47,6 +47,7 @@ from credit.serializers import (
     ProcessingBatchSerializer,
     SecurityCreditCheckSerializer,
     SecurityCreditSerializer,
+    SetManualCreditsSerializer,
 )
 from mtp_auth.models import PrisonUserMapping
 from mtp_auth.permissions import (
@@ -455,6 +456,13 @@ class CreditCredits(CreditViewMixin, APIView):
                         conflict_ids.append(credit_update['id'])
                         continue
                     nomis_transaction_id = credit_update.get('nomis_transaction_id')
+                    if (
+                        credit.resolution == CreditResolution.pending
+                        and credit.nomis_claim_token is not None
+                        and not nomis_transaction_id
+                    ):
+                        conflict_ids.append(credit.id)
+                        continue
                     attempt = getattr(credit, 'nomis_attempt', None) if nomis_transaction_id else None
                     if attempt and (
                         not attempt.matches_credit(credit) or not self.get_queryset().filter(pk=credit.pk).exists()
@@ -481,7 +489,7 @@ class CreditCredits(CreditViewMixin, APIView):
 
 
 class SetManualCredits(CreditViewMixin, APIView):
-    serializer_class = IdsCreditSerializer
+    serializer_class = SetManualCreditsSerializer
     action = 'credit'
     actions = {'post': 'credit'}
 
@@ -502,10 +510,16 @@ class SetManualCredits(CreditViewMixin, APIView):
         deserialized = self.get_serializer(data=request.data)
         deserialized.is_valid(raise_exception=True)
 
-        credit_ids = deserialized.data.get('credit_ids', [])
+        credit_ids = deserialized.validated_data['credit_ids']
+        token = deserialized.validated_data.get('claim_token')
+        queryset = self.get_queryset().filter(nomis_claim_token=token)
+        if token is not None:
+            queryset = queryset.filter(models.Exists(NomisCreditAttempt.objects.filter(
+                credit_id=models.OuterRef('pk'), user=request.user,
+            )))
         with transaction.atomic():
             conflict_ids = Credit.objects.set_manual(
-                self.get_queryset(),
+                queryset,
                 credit_ids,
                 request.user
             )
