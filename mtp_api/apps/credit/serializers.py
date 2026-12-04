@@ -32,6 +32,9 @@ class NomisCreditClaimSerializer(serializers.Serializer):
     prison = serializers.CharField(max_length=3)
     prisoner_number = serializers.CharField(max_length=250)
     amount = serializers.IntegerField()
+    claim_token = serializers.UUIDField(
+        required=False, help_text='Token for retrying this claim before posting to NOMIS.',
+    )
 
 
 class NomisCreditReleaseSerializer(serializers.Serializer):

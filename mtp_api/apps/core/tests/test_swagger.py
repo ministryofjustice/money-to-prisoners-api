@@ -17,4 +17,6 @@ class TestSwagger(APITestCase):
         self.assertCountEqual(response.data['definitions']['NomisCreditClaim']['required'], [
             'prison', 'prisoner_number', 'amount',
         ])
+        claim_token = response.data['definitions']['NomisCreditClaim']['properties']['claim_token']
+        self.assertEqual(claim_token['format'], 'uuid')
         self.assertEqual(response.data['definitions']['NomisCreditRelease']['required'], ['claim_token'])

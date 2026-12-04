@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from io import StringIO
 from threading import Barrier
+from uuid import uuid4
 
 from django.core.management import call_command, CommandError
 from django.db import connections
@@ -44,7 +45,8 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
             try:
                 ready.wait(timeout=10)
                 return APIClient().post(
-                    self.claim_url, data=self.details, format='json', HTTP_AUTHORIZATION=authorization,
+                    self.claim_url, data={**self.details, 'claim_token': str(uuid4())},
+                    format='json', HTTP_AUTHORIZATION=authorization,
                 )
             finally:
                 connections.close_all()
@@ -76,6 +78,19 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.assertEqual(self.credit.owner, self.clerks[claimant])
         self.assertEqual(self.credit.nomis_transaction_id, '6179604-1')
         self.assertEqual(self.post_claim().status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_retry_of_the_same_claim_can_recover_its_response(self):
+        token = str(uuid4())
+        first = self.post_claim(token=token)
+        retried = self.post_claim(token=token)
+        for response in (first, retried):
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(response.json(), {**self.details, 'claim_token': token})
+        self.assertEqual(NomisCreditAttempt.objects.filter(credit=self.credit).count(), 1)
+
+        for response in (self.post_claim(token=str(uuid4())), self.post_claim(token=token, clerk=1)):
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(response.json(), self.details)
 
     def test_credit_with_transaction_id_is_unavailable(self):
         Credit.objects.filter(pk=self.credit.pk).update(nomis_transaction_id='6179604-1')
@@ -209,10 +224,12 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.credit.refresh_from_db()
         self.assertEqual(self.credit.resolution, CreditResolution.pending)
 
-    def post_claim(self, details=None):
+    def post_claim(self, details=None, *, token=None, clerk=0):
+        payload = dict(self.details if details is None else details)
+        if token is not None:
+            payload['claim_token'] = token
         return self.client.post(
-            self.claim_url, data=self.details if details is None else details, format='json',
-            HTTP_AUTHORIZATION=self.authorizations[0],
+            self.claim_url, data=payload, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
         )
 
     def release_claim(self, token, clerk=0):

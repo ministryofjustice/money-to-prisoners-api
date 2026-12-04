@@ -357,8 +357,8 @@ class NomisCreditClaim(CreditViewMixin, generics.GenericAPIView):
         if credit is None:
             return Response(status=drf_status.HTTP_204_NO_CONTENT)
 
-        # The claim survives a worker crash or an ambiguous NOMIS response. Only the
-        # request that creates it can POST. Later tasks may only look up the transaction.
+        # Each worker execution uses a fresh token. The same worker can retry its claim
+        # request before calling NOMIS if the response was lost.
         attempt, created = NomisCreditAttempt.objects.get_or_create(
             credit=credit,
             defaults={
@@ -369,13 +369,19 @@ class NomisCreditClaim(CreditViewMixin, generics.GenericAPIView):
         if not attempt.matches_credit(credit):
             return Response(status=drf_status.HTTP_204_NO_CONTENT)
         data = {'prison': attempt.prison, 'prisoner_number': attempt.prisoner_number, 'amount': attempt.amount}
+        requested_token = details.get('claim_token')
         if created:
-            token = uuid4()
+            token = requested_token or uuid4()
             Credit.objects.filter(pk=credit.pk).update(nomis_claim_token=token)
-            data['claim_token'] = str(token)
-        return Response(
-            data, status=drf_status.HTTP_201_CREATED if created else drf_status.HTTP_200_OK,
-        )
+        elif requested_token is not None and requested_token == credit.nomis_claim_token and (
+            attempt.user_id == request.user.pk
+        ):
+            token = requested_token
+        else:
+            return Response(data)
+
+        data['claim_token'] = str(token)
+        return Response(data, status=drf_status.HTTP_201_CREATED)
 
 
 class NomisCreditRelease(CreditViewMixin, generics.GenericAPIView):
