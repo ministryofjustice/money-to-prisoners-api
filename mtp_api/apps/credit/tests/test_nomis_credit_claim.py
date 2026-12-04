@@ -159,6 +159,21 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.assertEqual(str(self.credit.nomis_claim_token), new_token)
         self.assertTrue(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
 
+    def test_delayed_requests_cannot_recreate_released_claims(self):
+        released_tokens = [str(uuid4()), str(uuid4())]
+        for token in released_tokens:
+            self.assertEqual(self.post_claim(token=token).status_code, status.HTTP_201_CREATED)
+            self.release_claim(token)
+
+        for token in released_tokens:
+            self.assertEqual(self.post_claim(token=token).status_code, status.HTTP_204_NO_CONTENT)
+        self.credit.refresh_from_db()
+        self.assertIsNone(self.credit.nomis_claim_token)
+        self.assertFalse(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
+
+        new_token = str(uuid4())
+        self.assertEqual(self.post_claim(token=new_token).status_code, status.HTTP_201_CREATED)
+
     def test_prison_rematch_updates_only_unclaimed_credits(self):
         other_prison = Prison.objects.exclude(pk=self.prison.pk).first()
         prisoner_dob = date(1986, 4, 7)

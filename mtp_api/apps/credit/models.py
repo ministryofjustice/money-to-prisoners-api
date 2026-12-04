@@ -525,6 +525,19 @@ class NomisCreditAttempt(TimeStampedModel):
         )
 
 
+class NomisCreditClaimRelease(models.Model):
+    credit = models.ForeignKey(
+        Credit, on_delete=models.CASCADE, related_name='+', db_comment='The credit whose claim was released.',
+    )
+    claim_token = models.UUIDField(db_comment='The token of the released NOMIS credit claim.')
+
+    class Meta:
+        db_table_comment = 'Credits: released NOMIS claim tokens used to reject delayed claim requests.'
+        constraints = [models.UniqueConstraint(
+            fields=['credit', 'claim_token'], name='unique_nomis_credit_claim_release',
+        )]
+
+
 class ProcessingBatch(TimeStampedModel):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
