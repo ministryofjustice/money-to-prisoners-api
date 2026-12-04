@@ -78,6 +78,11 @@ class Credit(TimeStampedModel):
         db_comment="ID of the transaction in NOMIS that added the money to the prisoner's account.",
     )
 
+    nomis_claim_token = models.UUIDField(
+        null=True, editable=False,
+        db_comment='Identifier of the current automatic NOMIS credit attempt.',
+    )
+
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
         db_comment="The member of prison staff who credited the money to the prisoner's account.",

@@ -28,6 +28,16 @@ class IdsCreditSerializer(serializers.Serializer):
     credit_ids = serializers.ListField(child=serializers.IntegerField())
 
 
+class NomisCreditClaimSerializer(serializers.Serializer):
+    prison = serializers.CharField(max_length=3)
+    prisoner_number = serializers.CharField(max_length=250)
+    amount = serializers.IntegerField()
+
+
+class NomisCreditReleaseSerializer(serializers.Serializer):
+    claim_token = serializers.UUIDField()
+
+
 class CommentSerializer(serializers.ModelSerializer):
     user_full_name = serializers.SerializerMethodField(read_only=True)
 

@@ -9,6 +9,7 @@ class CreditPermissions(ActionsBasedPermissions):
         'review': ['%(app_label)s.review_%(model_name)s'],
         'credit': ['%(app_label)s.credit_%(model_name)s'],
         'claim_nomis_credit': ['%(app_label)s.credit_%(model_name)s'],
+        'release_nomis_credit_claim': ['%(app_label)s.credit_%(model_name)s'],
     })
 
 

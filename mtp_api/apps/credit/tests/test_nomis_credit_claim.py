@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
+from io import StringIO
 from threading import Barrier
 
+from django.core.management import call_command, CommandError
 from django.db import connections
 from django.urls import reverse
 from django.utils import timezone
@@ -13,7 +15,7 @@ from credit.constants import CreditResolution
 from credit.models import Credit, NomisCreditAttempt
 from mtp_auth.tests.mommy_recipes import create_prison_clerk
 from mtp_auth.tests.utils import AuthTestCaseMixin
-from prison.models import Prison
+from prison.models import Prison, PrisonerLocation
 
 
 class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
@@ -29,7 +31,9 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
             prison=self.prison, prisoner_number='A1234BC', amount=5200,
             received_at=timezone.now() - timedelta(days=1),
         )
+        self.details = {'prison': self.prison.pk, 'prisoner_number': self.credit.prisoner_number, 'amount': 5200}
         self.claim_url = reverse('credit-claim-nomis', args=[self.credit.id])
+        self.release_url = reverse('credit-release-nomis-claim', args=[self.credit.id])
 
     def test_two_workers_can_only_claim_the_credit_once(self):
         ready = Barrier(2)
@@ -37,7 +41,9 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         def claim(authorization):
             try:
                 ready.wait(timeout=10)
-                return APIClient().post(self.claim_url, HTTP_AUTHORIZATION=authorization)
+                return APIClient().post(
+                    self.claim_url, data=self.details, format='json', HTTP_AUTHORIZATION=authorization,
+                )
             finally:
                 connections.close_all()
 
@@ -47,9 +53,14 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.assertCountEqual([first.status_code, second.status_code], [status.HTTP_201_CREATED, status.HTTP_200_OK])
         self.assertEqual(NomisCreditAttempt.objects.filter(credit=self.credit).count(), 1)
         for response in (first, second):
-            self.assertEqual(response.json(), {
-                'prison': self.prison.pk, 'prisoner_number': 'A1234BC', 'amount': 5200,
-            })
+            payload = response.json()
+            token = payload.pop('claim_token', None)
+            if response.status_code == status.HTTP_201_CREATED:
+                self.credit.refresh_from_db()
+                self.assertEqual(token, str(self.credit.nomis_claim_token))
+            else:
+                self.assertIsNone(token)
+            self.assertEqual(payload, self.details)
 
         claimant = 0 if first.status_code == status.HTTP_201_CREATED else 1
         # The other worker can recover the transaction without taking ownership of the credit.
@@ -84,8 +95,83 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.assertEqual(self.post_claim().status_code, status.HTTP_201_CREATED)
         Credit.objects.filter(pk=self.credit.pk).update(prisoner_number='A5678BC')
 
-        self.assertEqual(self.post_claim().status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(
+            self.post_claim(dict(self.details, prisoner_number='A5678BC')).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
         self.assertEqual(NomisCreditAttempt.objects.get(credit=self.credit).prisoner_number, 'A1234BC')
+
+    def test_stale_selection_cannot_claim_an_unclaimed_credit(self):
+        Credit.objects.filter(pk=self.credit.pk).update(amount=6000)
+        self.assertEqual(self.post_claim().status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(NomisCreditAttempt.objects.exists())
+        self.assertEqual(self.post_claim(dict(self.details, amount=6000)).status_code, status.HTTP_201_CREATED)
+
+    def test_release_requires_the_claimant_and_the_current_token(self):
+        token = self.post_claim().json()['claim_token']
+        self.release_claim(token, clerk=1)
+        self.assertTrue(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
+
+        self.release_claim(token)
+        self.assertFalse(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
+        self.credit.refresh_from_db()
+        self.assertIsNone(self.credit.nomis_claim_token)
+
+        new_token = self.post_claim().json()['claim_token']
+        self.assertNotEqual(token, new_token)
+        self.release_claim(token)
+        self.credit.refresh_from_db()
+        self.assertEqual(str(self.credit.nomis_claim_token), new_token)
+        self.assertTrue(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
+
+    def test_prison_rematch_updates_only_unclaimed_credits(self):
+        other_prison = Prison.objects.exclude(pk=self.prison.pk).first()
+        prisoner_dob = date(1986, 4, 7)
+        Credit.objects.filter(pk=self.credit.pk).update(prisoner_dob=prisoner_dob)
+        unclaimed = Credit.objects.create(
+            prison=self.prison, prisoner_number=self.credit.prisoner_number, prisoner_dob=prisoner_dob,
+            received_at=self.credit.received_at, amount=self.credit.amount,
+        )
+        self.assertEqual(self.post_claim().status_code, status.HTTP_201_CREATED)
+        PrisonerLocation.objects.create(
+            prison=other_prison, prisoner_number=self.credit.prisoner_number, prisoner_dob=prisoner_dob, active=True,
+        )
+
+        Credit.objects.update_prisons()
+
+        self.credit.refresh_from_db()
+        unclaimed.refresh_from_db()
+        self.assertEqual(self.credit.prison, self.prison)
+        self.assertEqual(unclaimed.prison, other_prison)
+
+    def test_support_can_move_a_confirmed_unposted_attempt_to_manual(self):
+        self.assertEqual(self.post_claim().status_code, status.HTTP_201_CREATED)
+        command = 'mark_unposted_nomis_credit_manual'
+        other_prison = Prison.objects.exclude(pk=self.prison.pk).first()
+        other_clerk = create_prison_clerk(prisons=[other_prison])
+        with self.assertRaises(CommandError):
+            call_command(command, self.credit.pk, self.clerks[0].username)
+        with self.assertRaises(CommandError):
+            call_command(command, self.credit.pk, other_clerk.username, confirmed_unposted=True)
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.pending)
+
+        call_command(command, self.credit.pk, self.clerks[1].username, confirmed_unposted=True, stdout=StringIO())
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.manual)
+        self.assertEqual(self.credit.owner, self.clerks[1])
+        self.assertTrue(NomisCreditAttempt.objects.filter(credit=self.credit).exists())
+        self.assertEqual(self.post_claim().status_code, status.HTTP_204_NO_CONTENT)
+
+        completed = self.client.post(
+            reverse('credit-credit'), data=[{'id': self.credit.id, 'credited': True}],
+            format='json', HTTP_AUTHORIZATION=self.authorizations[1],
+        )
+        self.assertEqual(completed.status_code, status.HTTP_204_NO_CONTENT)
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.resolution, CreditResolution.credited)
+        self.assertEqual(self.credit.owner, self.clerks[1])
+        self.assertFalse(self.credit.nomis_transaction_id)
 
     def test_clerk_cannot_complete_a_claim_for_another_prison(self):
         self.assertEqual(self.post_claim().status_code, status.HTTP_201_CREATED)
@@ -103,5 +189,14 @@ class NomisCreditClaimTestCase(AuthTestCaseMixin, APITransactionTestCase):
         self.credit.refresh_from_db()
         self.assertEqual(self.credit.resolution, CreditResolution.pending)
 
-    def post_claim(self):
-        return self.client.post(self.claim_url, HTTP_AUTHORIZATION=self.authorizations[0])
+    def post_claim(self, details=None):
+        return self.client.post(
+            self.claim_url, data=self.details if details is None else details, format='json',
+            HTTP_AUTHORIZATION=self.authorizations[0],
+        )
+
+    def release_claim(self, token, clerk=0):
+        response = self.client.post(
+            self.release_url, data={'claim_token': token}, format='json', HTTP_AUTHORIZATION=self.authorizations[clerk],
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
