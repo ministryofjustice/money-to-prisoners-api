@@ -37,6 +37,17 @@ class Event(models.Model):
         null=True, blank=True,
         db_comment='When the credit was received or the disbursement was created.',
     )
+    # NB: this is later than `triggered_at`, usually by a day, because a notification is only recorded
+    # once a credit has been credited or a disbursement has been sent.
+    # It is set by the notification rules and deliberately has no default: adding a column with a default
+    # would stamp every existing notification as new, and the daily email would then report all of them.
+    created = models.DateTimeField(
+        null=True, blank=True,
+        db_comment=(
+            'When the notification was recorded, which decides which daily email reports it. '
+            'Empty for notifications recorded before this column was added.'
+        ),
+    )
     # if `user` is None, the event is visible to all users (who subscribe to the rule)
     # if `user` is not None, the event is visible only to that user
     user = models.ForeignKey(
@@ -52,6 +63,11 @@ class Event(models.Model):
         indexes = [
             models.Index(fields=['-triggered_at', 'id']),
             models.Index(fields=['rule']),
+            # notifications from before `created` was kept are never looked up by it
+            models.Index(
+                fields=['created'], name='notification_event_created_idx',
+                condition=models.Q(created__isnull=False),
+            ),
         ]
 
 

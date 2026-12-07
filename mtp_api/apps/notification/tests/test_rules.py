@@ -1,5 +1,6 @@
 import datetime
 import random
+from unittest import mock
 
 from django.contrib.auth.models import Group
 from django.core.management import call_command
@@ -198,6 +199,29 @@ class RuleTestCase(TestCase):
             self.assertEqual(triggered.kwargs['monitoring_user_count'], 0)
 
         self.assertEqual(Event.objects.count(), prisoner_profile.disbursements.count())
+
+    def test_events_keep_the_time_they_were_recorded(self):
+        call_command('update_security_profiles')
+
+        prisoner_profile = PrisonerProfile.objects.filter(credits__isnull=False).first()
+        prisoner_profile.monitoring_users.add(self.user)
+        credit = Credit.objects.filter(prisoner_profile=prisoner_profile).first()
+        recorded_at = credit.received_at + datetime.timedelta(hours=20)
+        with mock.patch('django.utils.timezone.now', return_value=recorded_at):
+            event, = RULES['MONP'].create_events(credit)
+        event.refresh_from_db()
+        self.assertEqual(event.triggered_at, credit.received_at)
+        self.assertEqual(event.created, recorded_at)
+
+        prisoner_profile = PrisonerProfile.objects.filter(disbursements__isnull=False).first()
+        prisoner_profile.monitoring_users.add(self.user)
+        disbursement = Disbursement.objects.filter(prisoner_profile=prisoner_profile).first()
+        recorded_at = disbursement.created + datetime.timedelta(days=3)
+        with mock.patch('django.utils.timezone.now', return_value=recorded_at):
+            event, = RULES['MONP'].create_events(disbursement)
+        event.refresh_from_db()
+        self.assertEqual(event.triggered_at, disbursement.created)
+        self.assertEqual(event.created, recorded_at)
 
     def test_create_events_for_mons_debit_card(self):
         call_command('update_security_profiles')
