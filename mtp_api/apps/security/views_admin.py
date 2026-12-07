@@ -44,8 +44,13 @@ class CheckReportAdminView(BaseAdminReportView):
         """
         Gets all credit count and amounts grouped by month and categorised by security check status.
         """
-        # subquery used to determine if a credit's security check triggered any rules
-        rules_triggered = Check.objects.filter(credit=models.OuterRef('pk'), rules__len__gte=1).values('pk')
+        # whether a credit's security check triggered any rules;
+        # this reads the check already joined for its status because a subquery would run once for every credit
+        rules_triggered = models.Case(
+            models.When(security_check__rules__len__gte=1, then=models.Value(True)),
+            default=models.Value(False),
+            output_field=models.BooleanField(),
+        )
 
         queryset = (
             # given all credits
@@ -56,8 +61,7 @@ class CheckReportAdminView(BaseAdminReportView):
             # remove ordering
             .order_by()
             # truncate creation date and determine if associated check triggered rules
-            # (subquery is not ideal, but django can't seem to group by array field length being >= 1)
-            .annotate(date=TruncMonth('created'), triggered_rules=models.Exists(rules_triggered))
+            .annotate(date=TruncMonth('created'), triggered_rules=rules_triggered)
             .values('date', 'security_check__status', 'triggered_rules')
             # count credits and sum amounts
             .annotate(count=models.Count('pk'), amount=models.Sum('amount'))
