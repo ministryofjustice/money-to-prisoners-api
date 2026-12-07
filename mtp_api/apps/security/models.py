@@ -439,6 +439,9 @@ class Check(TimeStampedModel):
             'Security: credits that security staff need to accept or reject before prison staff can credit them. '
             'At most one per credit.'
         )
+        indexes = [
+            models.Index(fields=['created']),
+        ]
 
     def accept(self, by, reason=''):
         """
