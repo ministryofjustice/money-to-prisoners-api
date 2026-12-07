@@ -59,7 +59,7 @@ class PrisonerProfileManager(models.Manager):
         if credit.prison not in prisoner_profile.prisons.all():
             prisoner_profile.add_prison(credit.prison)
         credit.prisoner_profile = prisoner_profile
-        credit.save()
+        credit.save(update_fields=['prisoner_profile'])
         logger.info('Attached prisoner profile %s to credit %s', prisoner_profile, credit)
         return prisoner_profile
 
@@ -152,7 +152,7 @@ class SenderProfileManager(models.Manager):
         ):
             sender_profile.add_prison(credit.prison)
         credit.sender_profile = sender_profile
-        credit.save()
+        credit.save(update_fields=['sender_profile'])
         logger.info('Attached sender profile %s to credit %s', sender_profile, credit)
         return sender_profile
 

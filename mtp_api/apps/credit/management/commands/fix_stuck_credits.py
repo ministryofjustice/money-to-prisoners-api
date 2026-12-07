@@ -4,6 +4,7 @@ import sys
 
 from django.contrib.auth import get_user_model
 from django.core.management import BaseCommand, CommandError
+from django.db import transaction as db_transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime, parse_date
 from mtp_common import nomis
@@ -124,7 +125,8 @@ class Command(BaseCommand):
         response = input(f'Should credit {credit.id} be linked to transaction {transaction["id"]} [N/y]: ')
         if response.strip().lower() != 'y':
             return
-        mark_credited(credit, transaction, owner)
+        if not mark_credited(credit, transaction, owner):
+            self.stdout.write(self.style.WARNING(f'Credit {credit.id} changed or was claimed. Review it in Cashbook.'))
 
 
 def find_uncredited_credits(prison, date):
@@ -133,6 +135,7 @@ def find_uncredited_credits(prison, date):
         received_at__date=date,
         resolution=CreditResolution.pending,  # to exclude "manual" credits just in case
         nomis_transaction_id__isnull=True,
+        nomis_claim_token__isnull=True,  # Cashbook recovers these by their exact reference.
     ).order_by('pk')
     return list(query_list)
 
@@ -172,17 +175,25 @@ def nomis_transaction_already_linked(transaction_id):
     return Credit.objects.filter(nomis_transaction_id=transaction_id).exists()
 
 
-def mark_credited(credit: Credit, transaction: dict, owner: User):
+@db_transaction.atomic
+def mark_credited(credit: Credit, transaction: dict, owner: User) -> bool:
     # NB: must match actions performed by Credit.credit_prisoner()
     # but that method cannot be used directly because of crediting datetime manipulation
 
+    credit = Credit.objects.credit_pending().filter(
+        pk=credit.pk, resolution=CreditResolution.pending, nomis_transaction_id__isnull=True,
+        nomis_claim_token__isnull=True, prison_id=credit.prison_id, prisoner_number=credit.prisoner_number,
+        amount=credit.amount, received_at=credit.received_at,
+    ).select_for_update().first()
+    if credit is None or Credit.objects.filter(nomis_transaction_id=transaction['id']).exists():
+        return False
+
     # pretend crediting happened at midday as time-of-day is not known from NOMIS transaction
     credited_date = timezone.make_aware(parse_datetime(transaction['date'] + ' 12:00:00'))
-
     credit.resolution = CreditResolution.credited.value
     credit.nomis_transaction_id = transaction['id']
     credit.owner = owner
-    credit.save()
+    credit.save(update_fields=['resolution', 'nomis_transaction_id', 'owner'])
     Log.objects.create(
         created=credited_date,
         modified=credited_date,
@@ -190,3 +201,4 @@ def mark_credited(credit: Credit, transaction: dict, owner: User):
         action=LogAction.credited,
         user=owner,
     )
+    return True

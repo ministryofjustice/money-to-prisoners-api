@@ -78,6 +78,11 @@ class Credit(TimeStampedModel):
         db_comment="ID of the transaction in NOMIS that added the money to the prisoner's account.",
     )
 
+    nomis_claim_token = models.UUIDField(
+        null=True, editable=False,
+        db_comment='Identifier of the current automatic NOMIS credit attempt.',
+    )
+
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
         db_comment="The member of prison staff who credited the money to the prisoner's account.",
@@ -494,6 +499,44 @@ class Comment(TimeStampedModel):
             credit_id=self.credit.pk,
             user='<None>' if not self.user else self.user.username,
         )
+
+
+class NomisCreditAttempt(TimeStampedModel):
+    credit = models.OneToOneField(
+        Credit, primary_key=True, on_delete=models.CASCADE, related_name='nomis_attempt',
+        db_comment='The credit reserved for automatic posting to NOMIS.',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+        db_comment='The clerk whose Cashbook worker claimed the credit.',
+    )
+    prison = models.CharField(max_length=3, db_comment='NOMIS prison code at the time of the claim.')
+    prisoner_number = models.CharField(max_length=250, db_comment='NOMIS prisoner number at the time of the claim.')
+    amount = models.BigIntegerField(db_comment='Amount in pence at the time of the claim.')
+    rejected = models.BooleanField(default=False, db_comment='NOMIS definitively rejected the automatic POST.')
+
+    class Meta:
+        db_table_comment = 'Records the destination and amount of the one automatic NOMIS POST allowed per credit.'
+
+    def matches_credit(self, credit):
+        return (
+            self.prison == credit.prison_id and
+            self.prisoner_number == credit.prisoner_number and
+            self.amount == credit.amount
+        )
+
+
+class NomisCreditClaimRelease(models.Model):
+    credit = models.ForeignKey(
+        Credit, on_delete=models.CASCADE, related_name='+', db_comment='The credit whose claim was released.',
+    )
+    claim_token = models.UUIDField(db_comment='The token of the released NOMIS credit claim.')
+
+    class Meta:
+        db_table_comment = 'Credits: released NOMIS claim tokens used to reject delayed claim requests.'
+        constraints = [models.UniqueConstraint(
+            fields=['credit', 'claim_token'], name='unique_nomis_credit_claim_release',
+        )]
 
 
 class ProcessingBatch(TimeStampedModel):

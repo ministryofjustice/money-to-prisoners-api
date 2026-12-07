@@ -21,6 +21,21 @@ urlpatterns = [
         name='credit-review',
     ),
     re_path(
+        r'^credits/(?P<credit_id>[0-9]+)/actions/claim-nomis-credit/$',
+        views.NomisCreditClaim.as_view(actions={'post': 'claim_nomis_credit'}),
+        name='credit-claim-nomis',
+    ),
+    re_path(
+        r'^credits/(?P<credit_id>[0-9]+)/actions/record-nomis-credit-rejection/$',
+        views.NomisCreditRejection.as_view(actions={'post': 'record_nomis_credit_rejection'}),
+        name='credit-record-nomis-rejection',
+    ),
+    re_path(
+        r'^credits/(?P<credit_id>[0-9]+)/actions/release-nomis-credit-claim/$',
+        views.NomisCreditRelease.as_view(actions={'post': 'release_nomis_credit_claim'}),
+        name='credit-release-nomis-claim',
+    ),
+    re_path(
       r'^credits/actions/credit/$',
       views.CreditCredits.as_view(actions={'post': 'credit'}),
       name='credit-credit',

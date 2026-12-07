@@ -28,6 +28,29 @@ class IdsCreditSerializer(serializers.Serializer):
     credit_ids = serializers.ListField(child=serializers.IntegerField())
 
 
+class SetManualCreditsSerializer(IdsCreditSerializer):
+    claim_token = serializers.UUIDField(required=False, help_text='Current claim token for an automatic NOMIS attempt.')
+
+
+class NomisCreditClaimSerializer(serializers.Serializer):
+    prison = serializers.CharField(max_length=3)
+    prisoner_number = serializers.CharField(max_length=250)
+    amount = serializers.IntegerField()
+    claim_token = serializers.UUIDField(
+        required=False, help_text='Token for retrying this claim before posting to NOMIS.',
+    )
+
+
+class NomisCreditTokenSerializer(serializers.Serializer):
+    claim_token = serializers.UUIDField()
+
+
+class NomisCreditReleaseSerializer(NomisCreditTokenSerializer):
+    abandon = serializers.BooleanField(
+        default=False, help_text='Retire the token even if its claim request has not arrived.',
+    )
+
+
 class CommentSerializer(serializers.ModelSerializer):
     user_full_name = serializers.SerializerMethodField(read_only=True)
 
