@@ -20,9 +20,23 @@
 # 16-shard suite runs on amd64 only — that is what prod runs, and 32 shard jobs is a
 # poor trade — while the arm64 image still gets the `check` job, so it is never
 # published completely unexercised.
+#
+# Besides every push, `main` is rebuilt once a month and can be rebuilt by hand, so that
+# base image fixes reach the api without a code change. A rebuild is tagged
+# `main.[sha]-rebuild-[run]`: re-pushing `main.[sha]` would change what production runs
+# the next time a pod starts, without anyone deploying it. A rebuild is only built, tested
+# and published: it does not move `latest` and is not deployed anywhere until someone
+# deploys that version. This mirrors the generated workflow of the other apps
+# (money-to-prisoners-deploy, app/templates-apps).
 name: Build, test and push
 on:
   push:
+  schedule:
+    # monthly, so that an api nobody has changed still picks up the weekly base image
+    # rebuild; the minute is spread across the apps' repositories
+    - cron: '17 6 3 * *'
+  # lets anyone rebuild the api by hand from the Actions tab
+  workflow_dispatch:
 permissions:
   contents: read
   packages: write
@@ -53,6 +67,10 @@ jobs:
         run: |
           branch_lc=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
           version=${branch_lc}.${GITHUB_SHA::7}
+          # a rebuild of `main` gets a tag of its own (see the note at the top)
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            version=${version}-rebuild-${GITHUB_RUN_NUMBER}
+          fi
           tag=api.${version}
           ghcr_package=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-api
           ghcr_base=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-base
@@ -109,7 +127,12 @@ jobs:
         id: tags
         run: |
           branch_lc=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-api:${branch_lc}.${GITHUB_SHA::7}-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+          version=${branch_lc}.${GITHUB_SHA::7}
+          # a rebuild of `main` gets a tag of its own (see the note at the top)
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            version=${version}-rebuild-${GITHUB_RUN_NUMBER}
+          fi
+          echo "image=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-api:${version}-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
       - name: Run check + makemigrations --check
         env:
           IMAGE: ${{ steps.tags.outputs.image }}
@@ -141,8 +164,13 @@ jobs:
         id: tags
         run: |
           branch_lc=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
+          version=${branch_lc}.${GITHUB_SHA::7}
+          # a rebuild of `main` gets a tag of its own (see the note at the top)
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            version=${version}-rebuild-${GITHUB_RUN_NUMBER}
+          fi
           # the suite runs on amd64, which is what prod runs
-          echo "image=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-api:${branch_lc}.${GITHUB_SHA::7}-amd64" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-api:${version}-amd64" >> "$GITHUB_OUTPUT"
       - name: Select this shard's test modules
         id: modules
         run: |
@@ -195,8 +223,13 @@ jobs:
         id: tags
         run: |
           branch_lc=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
+          version=${branch_lc}.${GITHUB_SHA::7}
+          # a rebuild of `main` gets a tag of its own (see the note at the top)
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            version=${version}-rebuild-${GITHUB_RUN_NUMBER}
+          fi
           ghcr_package=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-api
-          echo "version=${branch_lc}.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "ghcr_package=${ghcr_package}" >> "$GITHUB_OUTPUT"
       - name: Merge platform tags
         env:
@@ -208,17 +241,32 @@ jobs:
             --tag ${GHCR_PACKAGE}:${VERSION} \
             ${GHCR_PACKAGE}:${VERSION}-amd64 \
             ${GHCR_PACKAGE}:${VERSION}-arm64
-          if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
+          # `promote` ships whatever `latest` points at, so a rebuild must not move it
+          if [[ "${GITHUB_REF_NAME}" == "main" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
             echo "Pointing latest at ${VERSION}"
             docker buildx imagetools create \
               --tag ${GHCR_PACKAGE}:latest \
               ${GHCR_PACKAGE}:${VERSION}
           fi
+      - name: Explain how to deploy this rebuild
+        if: ${{ github.ref_name == 'main' && github.event_name != 'push' }}
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+        run: |
+          {
+            echo "### Rebuilt as \`${VERSION}\`"
+            echo
+            echo "This rebuilt \`main\` from the latest base image. Nothing has been deployed."
+            echo "To use it, deploy it like any other specific version:"
+            echo "\`./manage.py app deploy [environment] api ${VERSION}\` in money-to-prisoners-deploy,"
+            echo "or **Deploy to prod** with this version."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     name: Deploy to test
     needs: merge
-    if: ${{ github.ref_name == 'main' }}
+    # on a push to `main` only: a rebuild is deployed by hand
+    if: ${{ github.ref_name == 'main' && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - name: Compute image tags
@@ -262,7 +310,7 @@ jobs:
   deploy-parity:
     name: Deploy to parity
     needs: deploy
-    if: ${{ github.ref_name == 'main' && vars.PARITY_DEPLOY_ENABLED == 'true' }}
+    if: ${{ github.ref_name == 'main' && github.event_name == 'push' && vars.PARITY_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment: parity
     concurrency:
