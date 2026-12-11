@@ -1,10 +1,13 @@
+import datetime
 from functools import reduce
 import logging
 import re
 
 from django.contrib.auth import get_user_model
 from django.db import models, transaction
+from django.db.models.functions import Coalesce
 import django_filters
+from django_filters.constants import EMPTY_VALUES
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.widgets import BooleanWidget
 from django.utils import timezone
@@ -15,7 +18,6 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.filters import (
-    annotate_filter,
     BaseFilterSet,
     BlankStringFilter,
     IsoDateTimeFilter,
@@ -152,6 +154,32 @@ class NumberInFilter(django_filters.BaseInFilter, django_filters.NumberFilter):
     pass
 
 
+class LoggedAtFilter(IsoDateTimeFilter):
+    """
+    Filters by the UTC date of a credit's log entries.
+    Compares the log's creation time with the start of that day in UTC,
+    rather than converting every log's creation time to a date, so that the index on it can be used.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(field_name='log__created', **kwargs)
+        if self.lookup_expr not in ('lt', 'gte'):
+            # only these two give the same result as comparing the log's UTC date
+            raise ValueError('LoggedAtFilter supports only lt and gte')
+
+    def filter(self, qs, value):
+        if value in EMPTY_VALUES:
+            return qs
+        if timezone.is_aware(value):
+            value = timezone.make_naive(value, timezone.get_default_timezone())
+        start_of_utc_day = datetime.datetime.combine(value.date(), datetime.time.min, tzinfo=datetime.timezone.utc)
+        # an alias reuses the join to the log made by any earlier filter, such as one on the log's action;
+        # in CreditListFilter, log__action (a Meta field) is applied before these declared filters
+        return qs.alias(log_created=models.F('log__created')).filter(
+            **{f'log_created__{self.lookup_expr}': start_of_utc_day}
+        )
+
+
 class CreditListFilter(BaseFilterSet):
     status = StatusChoiceFilter(choices=CreditStatus.choices)
     user = django_filters.ModelChoiceFilter(field_name='owner', queryset=User.objects.all())
@@ -224,14 +252,8 @@ class CreditListFilter(BaseFilterSet):
     )
     source = CreditSourceFilter()
     pk = MultipleValueFilter(field_name='pk')
-    logged_at__lt = annotate_filter(
-        IsoDateTimeFilter(field_name='logged_at', lookup_expr='lt'),
-        {'logged_at': TruncUtcDate('log__created')}
-    )
-    logged_at__gte = annotate_filter(
-        IsoDateTimeFilter(field_name='logged_at', lookup_expr='gte'),
-        {'logged_at': TruncUtcDate('log__created')}
-    )
+    logged_at__lt = LoggedAtFilter(lookup_expr='lt')
+    logged_at__gte = LoggedAtFilter(lookup_expr='gte')
     monitored = MonitoredProfileFilter()
 
     class Meta:
@@ -325,10 +347,16 @@ class CreditsGroupedByCreditedList(CreditViewMixin, generics.ListAPIView):
     def filter_queryset(self, queryset):
         queryset = super().filter_queryset(queryset)
 
+        # counted separately: joining comments would repeat a credit once for each of its comments
+        credit_comment_count = models.Subquery(
+            Comment.objects.filter(credit=models.OuterRef('pk')).order_by().values('credit').annotate(
+                count=models.Count('*')
+            ).values('count')
+        )
         queryset = queryset.annotate(logged_at=TruncUtcDate('log__created'))
         queryset = queryset.values('logged_at', 'owner').annotate(
             count=models.Count('*'), total=models.Sum('amount'),
-            comment_count=models.Count('comments')
+            comment_count=Coalesce(models.Sum(credit_comment_count), 0),
         ).order_by('-logged_at')
 
         return queryset

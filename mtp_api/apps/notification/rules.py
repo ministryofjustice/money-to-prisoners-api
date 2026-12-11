@@ -54,7 +54,7 @@ class BaseRule:
 
     def _create_event(self, record, user=None):
         event_relations = []
-        event = Event(rule=self.code, description=self.description, user=user)
+        event = Event(rule=self.code, description=self.description, user=user, created=timezone.now())
         if isinstance(record, Credit):
             event.triggered_at = record.received_at
             event.save()
