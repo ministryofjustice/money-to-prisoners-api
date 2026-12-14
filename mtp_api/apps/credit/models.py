@@ -513,10 +513,11 @@ class NomisCreditAttempt(TimeStampedModel):
     prison = models.CharField(max_length=3, db_comment='NOMIS prison code at the time of the claim.')
     prisoner_number = models.CharField(max_length=250, db_comment='NOMIS prisoner number at the time of the claim.')
     amount = models.BigIntegerField(db_comment='Amount in pence at the time of the claim.')
-    rejected = models.BooleanField(default=False, db_comment='NOMIS definitively rejected the automatic POST.')
+    expires_at = models.DateTimeField(db_comment='When another Cashbook worker can take over the reservation.')
+    lookup_required = models.BooleanField(default=False, db_comment='Check NOMIS before posting after a takeover.')
 
     class Meta:
-        db_table_comment = 'Records the destination and amount of the one automatic NOMIS POST allowed per credit.'
+        db_table_comment = 'Records the destination, amount and current reservation for a NOMIS credit.'
 
     def matches_credit(self, credit):
         return (
@@ -524,19 +525,6 @@ class NomisCreditAttempt(TimeStampedModel):
             self.prisoner_number == credit.prisoner_number and
             self.amount == credit.amount
         )
-
-
-class NomisCreditClaimRelease(models.Model):
-    credit = models.ForeignKey(
-        Credit, on_delete=models.CASCADE, related_name='+', db_comment='The credit whose claim was released.',
-    )
-    claim_token = models.UUIDField(db_comment='The token of the released NOMIS credit claim.')
-
-    class Meta:
-        db_table_comment = 'Credits: released NOMIS claim tokens used to reject delayed claim requests.'
-        constraints = [models.UniqueConstraint(
-            fields=['credit', 'claim_token'], name='unique_nomis_credit_claim_release',
-        )]
 
 
 class ProcessingBatch(TimeStampedModel):
