@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.core.management import BaseCommand
+from django.db import models
 from django.utils import timezone
 from django.utils.dateformat import format as format_date
 from mtp_common.tasks import send_email
@@ -15,6 +16,15 @@ EMAILS_STARTED_FLAG = 'notifications-started'
 
 
 class Command(BaseCommand):
+    """
+    Emails security staff about new activity on the prisoners and payment sources they monitor.
+
+    Each notification is reported once, in the email sent on the morning after it was recorded.
+    A notification is only recorded once a credit has been credited or a disbursement has been sent,
+    usually the day after the money was received, so the email cannot go by the date of the transaction:
+    by the time a notification exists, the email for that date has already been sent.
+    """
+
     def handle(self, **options):
         frequency = EmailFrequency.daily
         period_start, period_end = get_notification_period(frequency)
@@ -22,9 +32,6 @@ class Command(BaseCommand):
 
         base_email_context = {
             'date': format_date(period_start, 'd/m/Y'),
-            'notifications_url': (
-                f'{settings.NOMS_OPS_URL}/security/notifications/#date-{period_start.date().isoformat()}'
-            ),
             'settings_url': f'{settings.NOMS_OPS_URL}/settings/',
             'feedback_url': f'{settings.NOMS_OPS_URL}/feedback/',
             'staff_email': True,
@@ -55,6 +62,8 @@ class Command(BaseCommand):
                 name=user.get_full_name(),
                 count=event_group['transaction_count'],
             )
+            if has_notifications:
+                email_context['notifications_url'] = get_notifications_url(events, user)
             email_sent = False
             if emails_started and has_notifications:
                 send_email_with_events('api-intel-notification-daily', email_context)
@@ -74,10 +83,25 @@ class Command(BaseCommand):
 
 
 def get_events(period_start, period_end):
+    """
+    Notifications recorded in the period, whenever their transactions took place
+    """
     return Event.objects.filter(
         rule__in=ENABLED_RULE_CODES,
-        triggered_at__gte=period_start, triggered_at__lt=period_end,
+        created__gte=period_start, created__lt=period_end,
     )
+
+
+def get_notifications_url(events, user):
+    """
+    NOMS Ops lists notifications under the date of the transaction, not the date they were recorded,
+    so link to the most recent date that has something from this email; the rest follows below it
+    """
+    notifications_url = f'{settings.NOMS_OPS_URL}/security/notifications/'
+    latest_triggered_at = events.filter(user=user).aggregate(latest=models.Max('triggered_at'))['latest']
+    if latest_triggered_at:
+        notifications_url += f'#date-{timezone.localtime(latest_triggered_at).date().isoformat()}'
+    return notifications_url
 
 
 def group_events(events, user):

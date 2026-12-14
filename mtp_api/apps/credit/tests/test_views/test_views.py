@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.utils.dateparse import parse_date
 from rest_framework import status
 
-from credit.models import Credit, Log
+from credit.models import Comment, Credit, Log
 from credit.constants import CreditResolution, LogAction
 from credit.tests.test_base import BaseCreditViewTestCase
 from credit.tests.test_views.test_credit_list import CashbookCreditRejectsRequestsWithoutPermissionTestMixin
@@ -258,3 +258,76 @@ class CreditsGroupedByCreditedListTestCase(
                 parse_date(group['logged_at']),
                 end_date
             )
+
+    def _get_credited_logs(self):
+        return Log.objects.filter(
+            action=LogAction.credited,
+            credit__in=[
+                credit for credit in self._get_managed_prison_credits()
+                if credit.resolution == CreditResolution.credited.value
+            ],
+        ).order_by('pk')
+
+    def _find_group(self, response, logged_at, owner):
+        for group in response.data['results']:
+            if group['logged_at'] == logged_at.isoformat() and group['owner'] == owner:
+                return group
+        self.fail(f'No group for {logged_at} and owner {owner}')
+
+    def test_comments_do_not_change_count_or_total(self):
+        credited_log = self._get_credited_logs().first()
+        logged_at = credited_log.created.astimezone(datetime.timezone.utc).date()
+        owner = credited_log.credit.owner_id
+        filters = {
+            'logged_at__gte': logged_at.isoformat(),
+            'logged_at__lt': (logged_at + datetime.timedelta(days=1)).isoformat(),
+        }
+        group_before = self._find_group(self._get_credits_grouped_by_credited_list(filters), logged_at, owner)
+
+        Comment.objects.bulk_create([
+            Comment(credit=credited_log.credit, user=self._get_authorised_user(), comment='first'),
+            Comment(credit=credited_log.credit, user=self._get_authorised_user(), comment='second'),
+        ])
+        group_after = self._find_group(self._get_credits_grouped_by_credited_list(filters), logged_at, owner)
+
+        self.assertEqual(group_after['count'], group_before['count'])
+        self.assertEqual(group_after['total'], group_before['total'])
+        self.assertEqual(group_after['comment_count'], group_before['comment_count'] + 2)
+
+    def test_date_filters_use_utc_day_boundaries(self):
+        day = datetime.date.today() - datetime.timedelta(days=3)
+        start_of_day = datetime.datetime.combine(day, datetime.time.min, tzinfo=datetime.timezone.utc)
+        logs = list(self._get_credited_logs()[:4])
+        self.assertEqual(len(logs), 4)
+        # last moment of the day before, first and last moments of the day, first moment of the day after
+        created_times = [
+            start_of_day - datetime.timedelta(microseconds=1),
+            start_of_day,
+            start_of_day + datetime.timedelta(days=1, microseconds=-1),
+            start_of_day + datetime.timedelta(days=1),
+        ]
+        for log, created in zip(logs, created_times):
+            Log.objects.filter(pk=log.pk).update(created=created)
+
+        response = self._get_credits_grouped_by_credited_list({
+            'logged_at__gte': day.isoformat(),
+            'logged_at__lt': (day + datetime.timedelta(days=1)).isoformat(),
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        expected = Log.objects.filter(
+            action=LogAction.credited,
+            credit__in=[
+                credit for credit in self._get_managed_prison_credits()
+                if credit.resolution == CreditResolution.credited.value
+            ],
+            created__gte=start_of_day,
+            created__lt=start_of_day + datetime.timedelta(days=1),
+        )
+        self.assertEqual(sum(group['count'] for group in response.data['results']), expected.count())
+        self.assertIn(logs[1].pk, expected.values_list('pk', flat=True))
+        self.assertIn(logs[2].pk, expected.values_list('pk', flat=True))
+        self.assertNotIn(logs[0].pk, expected.values_list('pk', flat=True))
+        self.assertNotIn(logs[3].pk, expected.values_list('pk', flat=True))
+        for group in response.data['results']:
+            self.assertEqual(parse_date(group['logged_at']), day)
