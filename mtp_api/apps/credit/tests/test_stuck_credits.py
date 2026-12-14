@@ -1,5 +1,7 @@
 import datetime
+from io import StringIO
 from unittest import mock
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.cache import cache
@@ -159,6 +161,27 @@ class FixStuckCreditsTestCase(TestCase):
             call_command('fix_stuck_credits', self.sample_prison, self.sample_date, self.sample_username)
 
         self.assertCreditLinked()
+
+    def test_credit_claimed_during_confirmation_is_left_pending(self):
+        self.mock_uncredited_credits()
+        token = uuid4()
+
+        def confirm_after_claim(_):
+            Credit.objects.filter(pk=self.credit.pk).update(nomis_claim_token=token)
+            return 'y'
+
+        output = StringIO()
+        with responses.RequestsMock() as rsps, mock.patch(
+            'credit.management.commands.fix_stuck_credits.input', side_effect=confirm_after_claim,
+        ):
+            self.mock_nomis_response(rsps)
+            call_command('fix_stuck_credits', self.sample_prison, self.sample_date, self.sample_username, stdout=output)
+
+        self.credit.refresh_from_db()
+        self.assertEqual(self.credit.nomis_claim_token, token)
+        self.assertEqual(self.credit.resolution, CreditResolution.pending)
+        self.assertIsNone(self.credit.nomis_transaction_id)
+        self.assertIn('changed or was claimed', output.getvalue())
 
     @mock.patch('credit.management.commands.fix_stuck_credits.input', new=lambda _: 'y')  # not prompted
     @mock.patch('credit.management.commands.fix_stuck_credits.mark_credited')

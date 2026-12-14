@@ -78,6 +78,11 @@ class Credit(TimeStampedModel):
         db_comment="ID of the transaction in NOMIS that added the money to the prisoner's account.",
     )
 
+    nomis_claim_token = models.UUIDField(
+        null=True, editable=False,
+        db_comment='Identifier of the current automatic NOMIS credit attempt.',
+    )
+
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
         db_comment="The member of prison staff who credited the money to the prisoner's account.",
@@ -493,6 +498,32 @@ class Comment(TimeStampedModel):
         return 'Comment on credit {credit_id} by {user}'.format(
             credit_id=self.credit.pk,
             user='<None>' if not self.user else self.user.username,
+        )
+
+
+class NomisCreditAttempt(TimeStampedModel):
+    credit = models.OneToOneField(
+        Credit, primary_key=True, on_delete=models.CASCADE, related_name='nomis_attempt',
+        db_comment='The credit reserved for automatic posting to NOMIS.',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+        db_comment='The clerk whose Cashbook worker claimed the credit.',
+    )
+    prison = models.CharField(max_length=3, db_comment='NOMIS prison code at the time of the claim.')
+    prisoner_number = models.CharField(max_length=250, db_comment='NOMIS prisoner number at the time of the claim.')
+    amount = models.BigIntegerField(db_comment='Amount in pence at the time of the claim.')
+    expires_at = models.DateTimeField(db_comment='When another Cashbook worker can take over the reservation.')
+    lookup_required = models.BooleanField(default=False, db_comment='Check NOMIS before posting after a takeover.')
+
+    class Meta:
+        db_table_comment = 'Records the destination, amount and current reservation for a NOMIS credit.'
+
+    def matches_credit(self, credit):
+        return (
+            self.prison == credit.prison_id and
+            self.prisoner_number == credit.prisoner_number and
+            self.amount == credit.amount
         )
 
 
