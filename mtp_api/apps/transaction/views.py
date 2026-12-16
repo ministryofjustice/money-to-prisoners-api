@@ -1,5 +1,6 @@
 import logging
 
+from django.db import connection
 from django.db.transaction import atomic
 from django.utils.dateparse import parse_datetime
 from django.utils.translation import gettext_lazy as _
@@ -26,6 +27,8 @@ from transaction.serializers import (
 )
 
 logger = logging.getLogger('mtp')
+
+RECONCILIATION_LOCK = (4806, 0)
 
 
 class TransactionListFilter(BaseFilterSet):
@@ -147,12 +150,19 @@ class ReconcileTransactionsView(generics.GenericAPIView):
             return Response(data={'errors': _('Invalid date format')},
                             status=400)
 
-        with atomic():
-            Transaction.objects.reconcile(
-                parsed_start_date, parsed_end_date, request.user)
-            Payment.objects.reconcile(
-                parsed_start_date, parsed_end_date, request.user)
+        # Serialize requests even when their date ranges overlap only partially. A session lock
+        # covers both commits so a second request cannot reconcile while the first creates batches.
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_lock(%s, %s)', RECONCILIATION_LOCK)
+            try:
+                with atomic():
+                    Transaction.objects.reconcile(
+                        parsed_start_date, parsed_end_date, request.user)
+                    Payment.objects.reconcile(
+                        parsed_start_date, parsed_end_date, request.user)
 
-        PrivateEstateBatch.objects.create_batches(parsed_start_date, parsed_end_date)
+                PrivateEstateBatch.objects.create_batches(parsed_start_date, parsed_end_date)
+            finally:
+                cursor.execute('SELECT pg_advisory_unlock(%s, %s)', RECONCILIATION_LOCK)
 
         return Response(status=204)
