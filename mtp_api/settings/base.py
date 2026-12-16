@@ -307,6 +307,10 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.LimitOffsetPagination',
     'PAGE_SIZE': 20,
+    # errors for a list of items stay a list with one entry per item, which is what client apps expect:
+    # noms-ops uses the position to report which rows of a prisoner location upload are wrong
+    # TODO: support for this format ends in djangorestframework 3.20, client apps must change first
+    'LIST_SERIALIZER_ERRORS_AS_DICT': False,
 }
 REQUEST_PAGE_DAYS = 5
 
