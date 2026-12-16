@@ -686,6 +686,43 @@ class UpdateDisbursementResolutionTestCase(AuthTestCaseMixin, APITestCase):
 
         self.assertEqual(Log.objects.all().count(), 0)
 
+    def test_cannot_confirm_disbursement_for_non_permitted_prison(self):
+        user = self.prison_clerks[0]
+
+        own_disbursement, other_disbursement = (
+            Disbursement.objects.create(
+                amount=1000,
+                prisoner_number='A1234BC',
+                prison=Prison.objects.get(pk=prison),
+                method=DisbursementMethod.bank_transfer,
+                recipient_first_name='Sam',
+                recipient_last_name='Hall',
+                resolution=DisbursementResolution.preconfirmed,
+            )
+            for prison in ('IXB', 'INP')
+        )
+
+        response = self.client.post(
+            reverse('disbursement-confirm'), format='json',
+            data=[
+                {'id': own_disbursement.id, 'nomis_transaction_id': '1112-1'},
+                {'id': other_disbursement.id, 'nomis_transaction_id': '1113-1'},
+            ],
+            HTTP_AUTHORIZATION=self.get_http_authorization_for_user(user)
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data['errors'][0]['ids'], [other_disbursement.id])
+
+        # nothing is confirmed if any disbursement is refused
+        for disbursement in (own_disbursement, other_disbursement):
+            disbursement.refresh_from_db()
+            self.assertEqual(disbursement.resolution, DisbursementResolution.preconfirmed.value)
+            self.assertIsNone(disbursement.nomis_transaction_id)
+            self.assertIsNone(disbursement.invoice_number)
+
+        self.assertEqual(Log.objects.all().count(), 0)
+
     def test_send_disbursement(self):
         user = self.bank_admins[0]
 
