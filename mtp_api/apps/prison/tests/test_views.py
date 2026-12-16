@@ -233,6 +233,25 @@ class PrisonerLocationViewTestCase(AuthTestCaseMixin, APITestCase):
             assert_error_msg='Should fail because invalid dob'
         )
 
+    def test_create_errors_are_listed_by_position(self):
+        # noms-ops relies on this format to report which rows of an upload are wrong
+        valid_location = {
+            'prisoner_name': random_prisoner_name(),
+            'prisoner_number': random_prisoner_number(),
+            'prisoner_dob': '1990-01-02',
+            'prison': self.prisons[0].pk,
+        }
+        response = self.client.post(
+            self.list_url, data=[valid_location, {**valid_location, 'prisoner_dob': '01//02//2015'}], format='json',
+            HTTP_AUTHORIZATION=self.get_http_authorization_for_user(self.prisoner_location_admins[0])
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        errors = response.json()
+        self.assertIsInstance(errors, list)
+        self.assertEqual(len(errors), 2)
+        self.assertEqual(errors[0], {})
+        self.assertEqual(list(errors[1]), ['prisoner_dob'])
+
     def test_create_error_invalid_prison(self):
         self._test_validation_error(
             data=[
