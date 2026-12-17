@@ -241,7 +241,7 @@ class ConfirmDisbursementsView(DisbursementViewMixin, APIView):
             d['id']: d.get('nomis_transaction_id') for d in serializer.data
         }
         disbursement_ids = confirmed_disbursements.keys()
-        to_update = Disbursement.objects.preconfirmed().filter(
+        to_update = self.get_queryset().preconfirmed().filter(
             pk__in=disbursement_ids
         ).select_for_update()
 

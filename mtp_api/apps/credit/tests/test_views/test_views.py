@@ -81,6 +81,37 @@ class CreditCreditsTestCase(
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_cannot_credit_credits_outside_managed_prisons(self):
+        logged_in_user = self.prison_clerks[0]
+        managing_prisons = PrisonUserMapping.objects.get_prison_set_for_user(logged_in_user)
+        other_prisons = self.prisons.exclude(pk__in=managing_prisons)
+        other_credit = self._get_credit_pending_credits_qs(other_prisons, logged_in_user).first()
+        own_credit = self._get_credit_pending_credits_qs(managing_prisons, logged_in_user).first()
+        self.assertIsNotNone(other_credit)
+        self.assertIsNotNone(own_credit)
+
+        response = self.client.post(
+            self._get_url(), data=[
+                {'id': credit.id, 'credited': True, 'nomis_transaction_id': f'nomis{credit.id}'}
+                for credit in (other_credit, own_credit)
+            ],
+            format='json',
+            HTTP_AUTHORIZATION=self.get_http_authorization_for_user(logged_in_user)
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()['errors'][0]['ids'], [other_credit.id])
+
+        other_credit.refresh_from_db()
+        self.assertEqual(other_credit.resolution, CreditResolution.pending)
+        self.assertIsNone(other_credit.owner)
+        self.assertFalse(other_credit.nomis_transaction_id)
+        self.assertFalse(Log.objects.filter(credit=other_credit, action=LogAction.credited).exists())
+
+        own_credit.refresh_from_db()
+        self.assertEqual(own_credit.resolution, CreditResolution.credited)
+        self.assertEqual(own_credit.owner, logged_in_user)
+
 
 class SetManualCreditsTestCase(
     CashbookCreditRejectsRequestsWithoutPermissionTestMixin,
