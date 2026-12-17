@@ -444,10 +444,11 @@ class CreditCredits(CreditViewMixin, APIView):
         deserialized.is_valid(raise_exception=True)
 
         conflict_ids = []
+        pending_credits = self.get_queryset().credit_pending()
         with transaction.atomic():
             for credit_update in deserialized.data:
                 if credit_update['credited']:
-                    credit = Credit.objects.credit_pending().filter(
+                    credit = pending_credits.filter(
                         pk=credit_update['id']
                     ).select_for_update().first()
                     if credit is None:
@@ -462,9 +463,7 @@ class CreditCredits(CreditViewMixin, APIView):
                     ):
                         conflict_ids.append(credit.id)
                         continue
-                    if attempt and nomis_transaction_id and (
-                        not attempt.matches_credit(credit) or not self.get_queryset().filter(pk=credit.pk).exists()
-                    ):
+                    if attempt and nomis_transaction_id and not attempt.matches_credit(credit):
                         conflict_ids.append(credit.id)
                         continue
                     owner = attempt.user if attempt and nomis_transaction_id and attempt.user_id else request.user
