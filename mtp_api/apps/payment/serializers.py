@@ -93,9 +93,11 @@ class PaymentSerializer(serializers.ModelSerializer):
         billing_address = validated_data.pop('billing_address', None)
         if billing_address:
             if instance.billing_address:
-                BillingAddress.objects.filter(
-                    pk=instance.billing_address.pk
-                ).update(**billing_address)
+                # update the address held by this payment because saving the payment
+                # runs security checks and updates the sender profile using it
+                for field, value in billing_address.items():
+                    setattr(instance.billing_address, field, value)
+                instance.billing_address.save(update_fields=list(billing_address))
             else:
                 new_address = BillingAddress.objects.create(**billing_address)
                 validated_data['billing_address'] = new_address
