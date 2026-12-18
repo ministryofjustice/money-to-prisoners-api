@@ -27,7 +27,9 @@ from payment.models import Payment
 from payment.tests.utils import generate_payments
 from prison.tests.utils import load_random_prisoner_locations
 from security.constants import CheckStatus
-from security.models import Check, CheckAutoAcceptRule, PrisonerProfile, SenderProfile, MonitoredPartialEmailAddress
+from security.models import (
+    AddressRule, Check, CheckAutoAcceptRule, PrisonerProfile, SenderProfile, MonitoredPartialEmailAddress,
+)
 from security.tests.utils import (
     generate_checks,
     generate_sender_profiles_from_payments,
@@ -433,6 +435,37 @@ class CreditCheckTestCase(TestCase):
         self.assertEqual(check.status, CheckStatus.pending.value)
         description = '\n'.join(check.description)
         self.assertIn('Payment source is using a monitored keyword in the email address', description)
+
+    def _make_credit_matching_address_rule(self, **rule_attrs):
+        credit = self._make_candidate_credit()
+        credit.payment.billing_address.line1 = 'PO Box 12'
+        credit.payment.billing_address.save()
+        rule = AddressRule.objects.create(**{
+            'name': 'PO boxes', 'prison': credit.prison, 'pattern': '^po box', 'active': True, **rule_attrs,
+        })
+        return credit, rule
+
+    def test_credit_with_matched_address_rule(self):
+        credit, rule = self._make_credit_matching_address_rule()
+        self.assertTrue(credit.should_check())
+        check = Check.objects.create_for_credit(credit)
+        self.assertEqual(check.status, CheckStatus.pending.value)
+        self.assertIn('FIUADDR', check.rules)
+        self.assertIn(rule.name, check.description)
+
+    def test_credit_with_several_matched_address_rules(self):
+        credit, rule = self._make_credit_matching_address_rule()
+        AddressRule.objects.create(name='Number 12', prison=credit.prison, pattern='12$', active=True)
+        check = Check.objects.create_for_credit(credit)
+        self.assertEqual(check.rules.count('FIUADDR'), 1)
+        self.assertIn('PO boxes', check.description)
+        self.assertIn('Number 12', check.description)
+
+    def test_address_rule_that_is_turned_off_does_not_hold_credit(self):
+        credit, rule = self._make_credit_matching_address_rule(active=False)
+        check = Check.objects.create_for_credit(credit)
+        self.assertNotIn('FIUADDR', check.rules)
+        self.assertNotIn(rule.name, check.description)
 
     def test_credit_with_matched_csfreq_rule(self):
         rule = RULES['CSFREQ']

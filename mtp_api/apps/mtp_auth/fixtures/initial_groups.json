@@ -134,7 +134,9 @@
       ["change_checkautoacceptrulestate", "security", "checkautoacceptrulestate"],
       ["add_monitoredpartialemailaddress", "security", "monitoredpartialemailaddress"],
       ["delete_monitoredpartialemailaddress", "security", "monitoredpartialemailaddress"],
-      ["view_monitoredpartialemailaddress", "security", "monitoredpartialemailaddress"]
+      ["view_monitoredpartialemailaddress", "security", "monitoredpartialemailaddress"],
+      ["view_addressrule", "security", "addressrule"],
+      ["change_addressrule", "security", "addressrule"]
     ]
   }
 }

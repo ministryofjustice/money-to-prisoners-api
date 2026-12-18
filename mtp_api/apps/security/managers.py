@@ -1,7 +1,7 @@
 import logging
 
 from django.db import connection, models, transaction
-from django.db.models import Count, Sum, Subquery, OuterRef, Q
+from django.db.models import Count, F, Sum, Subquery, OuterRef, Q, Value
 from django.db.models.functions import Coalesce
 
 from credit.constants import CreditResolution
@@ -406,18 +406,44 @@ class MonitoredPartialEmailAddressManager(models.Manager):
             return cursor.fetchone()[0]
 
 
+class AddressRuleManager(models.Manager):
+    def get_active_matches(self, prison_id: str, address_line: str):
+        """
+        Active rules for a prison whose pattern is found in the address line, ignoring case.
+        The database does the matching so that patterns behave the same here as they do in ad hoc queries.
+        """
+        address_line = ' '.join((address_line or '').split())
+        if not prison_id or not address_line:
+            return self.none()
+        return self.filter(
+            active=True,
+            prison_id=prison_id,
+        ).annotate(
+            address_line=Value(address_line, output_field=models.TextField()),
+        ).filter(
+            address_line__iregex=F('pattern'),
+        ).exclude(
+            ~Q(excluded_pattern='') & Q(address_line__iregex=F('excluded_pattern')),
+        )
+
+
 class CheckManager(models.Manager):
-    ENABLED_RULE_CODES = ('FIUMONP', 'FIUMONS', 'FIUMONE', 'CSFREQ', 'CSNUM', 'CPNUM')
+    ENABLED_RULE_CODES = ('FIUMONP', 'FIUMONS', 'FIUMONE', 'FIUADDR', 'CSFREQ', 'CSNUM', 'CPNUM')
 
     def create_for_credit(self, credit):
         from notification.rules import RULES
         from security.constants import CheckStatus
         from security.models import CheckAutoAcceptRule
 
-        matched_rule_codes = self._get_matching_rules(credit)
+        matched_rules = self._get_matching_rules(credit)
+        matched_rule_codes = list(matched_rules)
         auto_accept_rule_state = None
         if matched_rule_codes:
-            description = [RULES[rule_code].description for rule_code in matched_rule_codes]
+            description = [
+                description
+                for rule_code, triggered in matched_rules.items()
+                for description in RULES[rule_code].get_trigger_descriptions(triggered)
+            ]
             auto_accept_rule = CheckAutoAcceptRule.objects.get_active_auto_accept_for_credit(credit)
             if auto_accept_rule:
                 # If active auto_accept rule:
@@ -445,12 +471,15 @@ class CheckManager(models.Manager):
     def _get_matching_rules(self, credit):
         from notification.rules import RULES
 
-        matched_rule_codes = []
+        matched_rules = {}
         for rule_code in self.ENABLED_RULE_CODES:
             rule = RULES[rule_code]
-            if rule.applies_to(credit) and rule.triggered(credit):
-                matched_rule_codes.append(rule_code)
-        return matched_rule_codes
+            if not rule.applies_to(credit):
+                continue
+            triggered = rule.triggered(credit)
+            if triggered:
+                matched_rules[rule_code] = triggered
+        return matched_rules
 
 
 class CheckAutoAcceptRuleManager(models.Manager):

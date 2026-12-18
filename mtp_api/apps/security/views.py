@@ -1,6 +1,10 @@
+from django.contrib.admin.models import LogEntry, CHANGE as CHANGE_LOG_ENTRY
+from django.contrib.admin.options import get_content_type_for_model
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from django.shortcuts import get_object_or_404
+from django.utils.translation import gettext
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import decorators, filters, mixins, status, views, viewsets
@@ -23,6 +27,7 @@ from disbursement.views import GetDisbursementsView
 from mtp_auth.permissions import NomsOpsClientIDPermissions
 from prison.models import Prison
 from security.models import (
+    AddressRule,
     BankAccount,
     Check,
     CheckAutoAcceptRule,
@@ -37,6 +42,7 @@ from security.models import (
 from security.permissions import SecurityCheckPermissions, SecurityProfilePermissions
 from security.serializers import (
     AcceptCheckSerializer,
+    AddressRuleSerializer,
     CheckCreditSerializer,
     CheckAutoAcceptRuleSerializer,
     MonitoredPartialEmailAddressSerialiser,
@@ -671,3 +677,44 @@ class MonitoredPartialEmailAddressView(
         SecurityProfilePermissions,
         NomsOpsClientIDPermissions,
     )
+
+
+class AddressRuleView(
+    mixins.ListModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """
+    Lists address rules and allows them to be turned on and off; other details can only be changed in the admin site
+    """
+    http_method_names = ('get', 'patch', 'head', 'options')
+    queryset = AddressRule.objects.select_related('prison')
+    serializer_class = AddressRuleSerializer
+    permission_classes = (
+        IsAuthenticated,
+        SecurityProfilePermissions,
+        NomsOpsClientIDPermissions,
+    )
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        # only the one field is saved so that changes being made in the admin site are not overwritten
+        address_rule = AddressRule.objects.select_for_update().get(pk=serializer.instance.pk)
+        active = serializer.validated_data.get('active', address_rule.active)
+        serializer.instance.active = active
+        if address_rule.active == active:
+            return
+        address_rule.active = active
+        address_rule.save(update_fields=('active', 'modified'))
+        if address_rule.active:
+            change_message = gettext('Turned on address rule')
+        else:
+            change_message = gettext('Turned off address rule')
+        LogEntry.objects.create(
+            user_id=self.request.user.pk,
+            content_type_id=get_content_type_for_model(address_rule).pk,
+            object_id=str(address_rule.pk),
+            object_repr=str(address_rule),
+            action_flag=CHANGE_LOG_ENTRY,
+            change_message=change_message,
+        )
