@@ -13,6 +13,7 @@ from security.models import (
     CheckAutoAcceptRule,
     CheckAutoAcceptRuleState,
     DebitCardSenderDetails,
+    AddressRule,
     MonitoredPartialEmailAddress,
     PrisonerProfile,
     RecipientProfile,
@@ -517,3 +518,12 @@ class MonitoredPartialEmailAddressSerialiser(serializers.ModelSerializer):
             return self.to_representation(self.instance)
         elif hasattr(self, '_validated_data') and not getattr(self, '_errors', None):
             return self.to_representation(self.validated_data)
+
+
+class AddressRuleSerializer(serializers.ModelSerializer):
+    prison_name = serializers.CharField(source='prison.name', read_only=True)
+
+    class Meta:
+        model = AddressRule
+        fields = ('id', 'name', 'prison', 'prison_name', 'active')
+        read_only_fields = ('id', 'name', 'prison')

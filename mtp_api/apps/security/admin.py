@@ -13,6 +13,7 @@ from security.models import (
     BankTransferSenderDetails,
     Check,
     DebitCardSenderDetails,
+    AddressRule,
     MonitoredPartialEmailAddress,
     PrisonerProfile,
     RecipientProfile,
@@ -217,3 +218,22 @@ class CheckAdmin(admin.ModelAdmin):
 class MonitoredPartialEmailAddressAdmin(admin.ModelAdmin):
     list_display = ('keyword',)
     search_fields = ('keyword',)
+
+
+@admin.register(AddressRule)
+class AddressRuleAdmin(admin.ModelAdmin):
+    list_display = ('name', 'prison', 'active')
+    list_filter = ('active',)
+    list_select_related = ('prison',)
+    search_fields = ('name',)
+
+    # security staff are allowed to turn rules on and off through the api,
+    # but only superusers can see and change the other details
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
