@@ -69,11 +69,24 @@ class AddressRuleTestCase(TestCase):
     def test_only_superusers_can_use_admin_site(self):
         user = User.objects.create_user('fiu', is_staff=True)
         user.user_permissions.set(Permission.objects.filter(content_type__model='addressrule'))
-        url = reverse('admin:security_addressrule_change', args=(self.rule.pk,))
+        change_url = reverse('admin:security_addressrule_change', args=(self.rule.pk,))
+        add_url = reverse('admin:security_addressrule_add')
+        delete_url = reverse('admin:security_addressrule_delete', args=(self.rule.pk,))
+        new_rule = {'name': 'New', 'prison': self.prison.pk, 'pattern': '^a'}
 
         self.client.force_login(user)
-        self.assertEqual(self.client.get(url).status_code, 403)
+        for url in (change_url, add_url, delete_url):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(add_url, data=new_rule).status_code, 403)
+        self.assertEqual(self.client.post(delete_url, data={'post': 'yes'}).status_code, 403)
+        self.assertEqual([rule.name for rule in AddressRule.objects.all()], ['PO boxes'])
 
         user.is_superuser = True
         user.save()
-        self.assertEqual(self.client.get(url).status_code, 200)
+        for url in (change_url, add_url, delete_url):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.post(add_url, data=new_rule).status_code, 302)
+        self.assertEqual(self.client.post(delete_url, data={'post': 'yes'}).status_code, 302)
+        self.assertEqual([rule.name for rule in AddressRule.objects.all()], ['New'])
