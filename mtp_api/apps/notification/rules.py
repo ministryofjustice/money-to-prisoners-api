@@ -13,7 +13,9 @@ from notification.models import (
     Event, CreditEvent, DisbursementEvent,
     SenderProfileEvent, RecipientProfileEvent, PrisonerProfileEvent,
 )
-from security.models import SenderProfile, RecipientProfile, PrisonerProfile, MonitoredPartialEmailAddress
+from security.models import (
+    AddressRule, SenderProfile, RecipientProfile, PrisonerProfile, MonitoredPartialEmailAddress,
+)
 
 ENABLED_RULE_CODES = {'MONP', 'MONS'}
 
@@ -48,6 +50,12 @@ class BaseRule:
 
     def triggered(self, record) -> Triggered:
         raise NotImplementedError
+
+    def get_trigger_descriptions(self, triggered: Triggered) -> list[str]:
+        """
+        Describes to staff why the rule was triggered
+        """
+        return [self.description]
 
     def get_event_trigger(self, record):
         return record
@@ -170,6 +178,25 @@ class MonitoredPartialEmailAddressRule(BaseRule):
         return Triggered(False)
 
 
+class SenderAddressRule(BaseRule):
+    """
+    Triggered by address rules that are kept in the database and can be turned on and off by FIU
+    """
+    applies_to_models = (Credit,)
+
+    def triggered(self, record: Credit) -> Triggered:
+        if not hasattr(record, 'payment') or not record.payment.billing_address:
+            return Triggered(False, names=[])
+        names = list(AddressRule.objects.get_active_matches(
+            prison_id=record.prison_id,
+            address_line=record.payment.billing_address.line1,
+        ).values_list('name', flat=True))
+        return Triggered(names, names=names)
+
+    def get_trigger_descriptions(self, triggered: Triggered) -> list[str]:
+        return triggered.kwargs['names']
+
+
 class CountingRule(BaseRule):
     def __init__(self, *args, profile, count, limit, days, **kwargs):
         """
@@ -278,6 +305,11 @@ RULES = {
         'FIUMONE',
         description='Payment source is using a monitored keyword in the email address',
         abbr_description='fiu email addr',
+    ),
+    'FIUADDR': SenderAddressRule(
+        'FIUADDR',
+        description='Payment source is using an address that matches an address rule',
+        abbr_description='fiu address',
     ),
     'NWN': NotWholeNumberRule(
         'NWN',

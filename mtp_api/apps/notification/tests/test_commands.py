@@ -499,9 +499,11 @@ class SendNotificationReportTestCase(NotificationBaseTestCase):
             len(workbook.sheetnames),
             sum(
                 len(rule.applies_to_models)
-                for rule in RULES.values()
+                for code, rule in RULES.items()
+                if code != 'FIUADDR'  # only applies while payments are being made
             )
         )
+        self.assertNotIn('cred-fiu address', workbook.sheetnames)
         for worksheet in workbook.sheetnames:
             worksheet = workbook[worksheet]
             self.assertEqual(worksheet['B2'].value, 'No notifications', FLAKY_TEST_WARNING)

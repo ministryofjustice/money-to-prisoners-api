@@ -5,7 +5,7 @@ from django.contrib.auth.models import User
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MinLengthValidator
-from django.db import models
+from django.db import DataError, connection, models, transaction
 from django.dispatch import receiver
 from django.utils.timezone import now
 from django.utils.translation import gettext_lazy as _
@@ -15,7 +15,7 @@ from prison.models import Prison
 from security.constants import CheckStatus
 from security.managers import (
     PrisonerProfileManager, SenderProfileManager, RecipientProfileManager,
-    MonitoredPartialEmailAddressManager,
+    MonitoredPartialEmailAddressManager, AddressRuleManager,
     CheckManager, CheckAutoAcceptRuleManager,
 )
 from security.signals import prisoner_profile_current_prisons_need_updating
@@ -363,6 +363,68 @@ class MonitoredPartialEmailAddress(TimeStampedModel):
 
     def matches(self, email_address: str) -> bool:
         return self.keyword in email_address.lower()
+
+
+def validate_database_regex(value):
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute("SELECT '' ~* %s", (value,))
+            matches_everything = cursor.fetchone()[0]
+    except (DataError, ValueError):  # ValueError is for null characters
+        raise ValidationError(_('Enter a valid regular expression.'), code='invalid')
+    if matches_everything:
+        # easily done by accident, e.g. by ending with “|”
+        raise ValidationError(_('This would match every address.'), code='matches_everything')
+
+
+class AddressRule(TimeStampedModel):
+    name = models.CharField(
+        max_length=200, unique=True,  # same length as each item in Check.description
+        help_text=_('Shown to security staff as the reason a credit needs checking'),
+        db_comment='Name of the rule, shown to security staff as the reason a credit needs checking.',
+    )
+    prison = models.ForeignKey(
+        Prison, on_delete=models.CASCADE, related_name='address_rules',
+        db_comment='The rule only applies to credits sent to this prison.',
+    )
+    pattern = models.CharField(
+        max_length=500, validators=[validate_database_regex],
+        help_text=_(
+            'PostgreSQL regular expression to find in the first line of the billing address, ignoring case. '
+            'Spaces at the start and end are removed and repeated spaces are reduced to one before matching'
+        ),
+        db_comment='Regular expression that the first line of the billing address must match, ignoring case.',
+    )
+    excluded_pattern = models.CharField(
+        max_length=500, blank=True, validators=[validate_database_regex],
+        help_text=_('Optional: addresses that also match this are left out'),
+        db_comment='Regular expression for addresses that the rule leaves out. Empty if none are.',
+    )
+    active = models.BooleanField(
+        default=False,
+        db_comment='Whether the rule is turned on. Security staff can change this in NOMS Ops.',
+    )
+
+    objects = AddressRuleManager()
+
+    class Meta:
+        db_table_comment = (
+            'Security: rules that hold debit card payments to a prison for checking because of the billing address.'
+        )
+        ordering = ('name',)
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        # patterns are used while card payments are being made so an invalid one must never be saved,
+        # including from a script where validators would not otherwise run
+        update_fields = kwargs.get('update_fields')
+        if update_fields is None or {'pattern', 'excluded_pattern'}.intersection(update_fields):
+            validate_database_regex(self.pattern)
+            if self.excluded_pattern:
+                validate_database_regex(self.excluded_pattern)
+        super().save(*args, **kwargs)
 
 
 class Check(TimeStampedModel):

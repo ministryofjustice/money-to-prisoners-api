@@ -16,6 +16,7 @@ from payment.constants import PaymentStatus
 from payment.tests.utils import generate_payments
 from prison.tests.utils import load_random_prisoner_locations
 from security.constants import CheckStatus
+from security.models import AddressRule
 
 User = get_user_model()
 
@@ -437,6 +438,34 @@ class UpdatePaymentViewTestCase(AuthTestCaseMixin, APITestCase):
             BillingAddress.objects.all()[0].line1,
             billing_address_2['line1']
         )
+
+    def test_security_check_uses_updated_billing_address(self):
+        response = self._test_update_payment(billing_address={'line1': '62 Petty France', 'postcode': 'SW1H 9EU'})
+        self.assertEqual(response.status_code, http_status.HTTP_200_OK)
+        credit = Payment.objects.get().credit
+        self.assertFalse(hasattr(credit, 'security_check'))
+        AddressRule.objects.create(name='PO boxes', prison=credit.prison, pattern='^po box', active=True)
+
+        response = self.client.patch(
+            reverse('payment-detail', args=[self.payment_uuid]),
+            data={
+                'cardholder_name': 'Mr Testy McTestington',
+                'card_number_first_digits': '1234',
+                'card_number_last_digits': '9876',
+                'card_expiry_date': '10/30',
+                'billing_address': {'line1': 'PO Box 12'},
+            },
+            format='json',
+            HTTP_AUTHORIZATION=self.get_http_authorization_for_user(self.user),
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_200_OK)
+        self.assertEqual(response.data['billing_address']['line1'], 'PO Box 12')
+
+        payment = Payment.objects.get()
+        self.assertEqual(payment.billing_address.line1, 'PO Box 12')
+        self.assertEqual(payment.billing_address.postcode, 'SW1H 9EU')
+        self.assertIn('FIUADDR', payment.credit.security_check.rules)
+        self.assertEqual(payment.credit.security_check.status, CheckStatus.pending.value)
 
 
 class GetPaymentViewTestCase(AuthTestCaseMixin, APITestCase):

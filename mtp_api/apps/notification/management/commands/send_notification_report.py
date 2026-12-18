@@ -24,13 +24,16 @@ from notification.rules import RULES, CountingRule, MonitoredRule, Triggered
 
 logger = logging.getLogger('mtp')
 
+# address rules change over time so are only meaningful when a payment is being made, not for past credits
+REPORT_RULE_CODES = [code for code in RULES if code != 'FIUADDR']
+
 
 class Command(BaseCommand):
     def add_arguments(self, parser):
         super().add_arguments(parser)
         parser.add_argument('--since', help='Since date (inclusive)')
         parser.add_argument('--until', help='Until date (exclusive)')
-        parser.add_argument('--rules', nargs='*', choices=RULES.keys(), help='Notification rule codes')
+        parser.add_argument('--rules', nargs='*', choices=REPORT_RULE_CODES, help='Notification rule codes')
         parser.add_argument('emails', nargs='+', help='Email addresses to send reports to')
 
     def handle(self, **options):
@@ -41,7 +44,7 @@ class Command(BaseCommand):
             except ValidationError:
                 raise CommandError('Email is not valid email address', {'email': email})
 
-        codes = options['rules'] or RULES.keys()
+        codes = options['rules'] or REPORT_RULE_CODES
         rules = [RULES[code] for code in codes]
 
         period_start, period_end = report_period(options['since'], options['until'])

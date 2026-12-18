@@ -44,6 +44,8 @@ router.register(
     basename='monitoredemailaddresses',
 )
 
+router.register(r'security/address-rules', views.AddressRuleView, basename='security-address-rule')
+
 
 urlpatterns = [
     re_path(r'^', include(router.urls)),
