@@ -1,7 +1,7 @@
 import logging
 
 from django.db import connection, models, transaction
-from django.db.models import Count, F, Sum, Subquery, OuterRef, Q, Value
+from django.db.models import Count, Exists, F, Sum, Subquery, OuterRef, Q, Value
 from django.db.models.functions import Coalesce
 
 from credit.constants import CreditResolution
@@ -97,10 +97,17 @@ class SenderProfileManager(models.Manager):
         """
         Represents senders where neither bank transfer nor debit card details are known
         """
-        return self.get(
-            bank_transfer_details__isnull=True,
-            debit_card_details__isnull=True,
-        )
+        from security.models import BankTransferSenderDetails, DebitCardSenderDetails
+
+        # card payments wait for this so it must not read every sender profile:
+        # this profile is one of the oldest so going through them in order finds it straight away
+        sender_profile = self.filter(
+            ~Exists(BankTransferSenderDetails.objects.filter(sender=OuterRef('pk'))),
+            ~Exists(DebitCardSenderDetails.objects.filter(sender=OuterRef('pk'))),
+        ).order_by('pk').first()
+        if not sender_profile:
+            raise self.model.DoesNotExist
+        return sender_profile
 
     def get_or_create_anonymous_sender(self):
         try:
