@@ -3,7 +3,7 @@
 money-to-prisoners-common~=21.3.0
 
 # TODO: move to psycopg3
-psycopg2~=2.9.11
+psycopg2~=2.9.13
 
 djangorestframework~=3.18.2
 drf-yasg~=1.21.15
